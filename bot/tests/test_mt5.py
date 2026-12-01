@@ -951,10 +951,11 @@ async def test_garage_trop_retire_et_desactivable(stack, monkeypatch):
     sts[inst.id] = _P(solde=150.0, ts=t0 + 28)                     # tout retiré : sous le minimum
     await wd.park_tick(t0 + 30)
     assert not stops
-    sts[inst.id] = _P(solde=150.0, ts=t0 + 79)
-    await wd.park_tick(t0 + 80)                                    # 1 min après la relance : regaré, signalé une fois
-    assert stops == [inst.id] and wd.parked(inst.id) and "sous le minimum" in al.items[-1][2]
+    sts[inst.id] = _P(solde=150.0, ts=t0 + 89)
+    await wd.park_tick(t0 + 90)                                    # 1 min stable après la relance : garé 🟧, signalé une fois
+    assert stops == [inst.id] and wd.park_kind(inst.id) == "low" and "capital insuffisant" in al.items[-1][2]
     cfg.timing.park_at_500 = False
+    cfg.timing.park_low_capital = False
     wd2 = Watchdog(cfg, db, mgr, status, Alerts())
     run[inst.id] = False
     await wd2.park_tick(t0 + 99999)
@@ -998,3 +999,67 @@ async def test_garage_verifications_une_a_la_fois_sauf_bouton(stack, monkeypatch
     wd.check_parked_now()
     await wd.park_tick(t0 + 1310)
     assert len(starts) == 4
+
+
+@pytest.mark.asyncio
+async def test_garage_capital_insuffisant_apres_perte(stack, monkeypatch):
+    """Bot 4.17.0 : perte → solde < seuil de reprise, rien d'ouvert → terminal arrêté (🟧), vérifié toutes les 20 min,
+    regaré sans message tant que rien n'a changé, repart seul après un dépôt."""
+    from storage.db import ARRETE
+    from core.summary import snapshot
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    inst = seed(stack)
+    al = Alerts()
+    wd = Watchdog(cfg, db, mgr, status, al)
+    sts = {}
+    monkeypatch.setattr(wd.status, "read", lambda iid: sts.get(iid))
+    run = {inst.id: True}
+    monkeypatch.setattr(mgr, "is_running", lambda i: run.get(i.id, False))
+    stops, starts = [], []
+
+    async def stop(i, force=False, set_desired=ARRETE):
+        stops.append(i.id); run[i.id] = False; db.set_desired(i.id, set_desired); return "propre"
+
+    def start(i, set_desired=True):
+        starts.append(i.id); run[i.id] = True; db.set_desired(i.id, DEMARRE); return True
+    monkeypatch.setattr(mgr, "stop", stop)
+    monkeypatch.setattr(mgr, "start", start)
+    t0 = time.time()
+    sts[inst.id] = _P(etat="ACTIF", solde=120.0, positions=3, ts=t0)   # série en cours sous 200 : on ne touche à rien
+    await wd.park_tick(t0)
+    await wd.park_tick(t0 + 500)
+    assert not stops
+    sts[inst.id] = _P(etat="ACTIF", solde=0.0, ts=t0 + 500)            # compte vide (neuf) : jamais garé
+    await wd.park_tick(t0 + 500)
+    await wd.park_tick(t0 + 800)
+    assert not stops
+    sts[inst.id] = _P(etat="ACTIF", solde=120.0, ts=t0 + 900)          # tout fermé, perte : délai de stabilité
+    await wd.park_tick(t0 + 900)
+    assert not stops
+    sts[inst.id] = _P(etat="ACTIF", solde=120.0, ts=t0 + 1030)
+    await wd.park_tick(t0 + 1030)
+    assert stops == [inst.id] and wd.park_kind(inst.id) == "low" and [k for _, k, _, _ in al.items] == ["PARKLOW"]
+    sts[inst.id].version = ""
+    v = snapshot(cfg, db, wd.status, mgr.is_running, lambda i: True, "")[0]
+    assert v.health.icon == "🟧" and not v.health.alert
+    await wd.park_tick(t0 + 1030 + 1000)                               # moins de 20 min : rien
+    assert not starts
+    await wd.park_tick(t0 + 1030 + 1200)                               # 20 min : relancé pour vérifier
+    assert starts == [inst.id]
+    p = t0 + 2230
+    sts[inst.id] = _P(etat="ACTIF", solde=120.0, ts=p + 10)
+    await wd.park_tick(p + 10)
+    sts[inst.id] = _P(etat="ACTIF", solde=120.0, ts=p + 75)
+    await wd.park_tick(p + 75)                                         # toujours sous 200 : regaré sans nouveau message
+    assert stops == [inst.id, inst.id] and wd.park_kind(inst.id) == "low" and len(al.items) == 1
+    assert wd.check_parked_now() == 1                                  # bouton : vérification immédiate
+    await wd.park_tick(p + 80)
+    assert len(starts) == 2
+    sts[inst.id] = _P(etat="ACTIF", solde=210.0, ts=p + 100)           # dépôt fait
+    await wd.park_tick(p + 100)
+    assert not wd.parked(inst.id) and al.items[-1][1] == "UNPARK" and "dépôt" in al.items[-1][2] and len(stops) == 2
+    cfg.timing.park_low_capital = False                                # désactivable
+    sts[inst.id] = _P(etat="ACTIF", solde=120.0, ts=p + 2000)
+    await wd.park_tick(p + 2000)
+    await wd.park_tick(p + 3000)
+    assert len(stops) == 2

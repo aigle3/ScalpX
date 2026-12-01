@@ -239,7 +239,7 @@ class Router:
         elif sub == "wdrchk":                               # Bot 4.15.0 : terminaux garés à 500 relancés pour vérifier le retrait
             n = 0
             for i in self.ctx.db.list():
-                if self.ctx.db.meta_get("park:" + i.id) == "1" and not self.ctx.mgr.is_running(i):
+                if self.ctx.db.meta_get("park:" + i.id) in ("1", "low") and not self.ctx.mgr.is_running(i):
                     self.ctx.db.meta_set("parkchk:" + i.id, "0")
                     n += 1
             self.dash.goto("wdr")

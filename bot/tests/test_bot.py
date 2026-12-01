@@ -2065,7 +2065,7 @@ async def test_retraits_bouton_pendant_la_verification(svc):
     running = {"v": False}
     ctx.mgr.is_running = lambda i: running["v"]
     _, kb = dash._render_withdrawals(time.time())
-    assert ("✅ J'ai retiré : relancer maintenant", "d:wdrchk") in [b for row in kb for b in row]
+    assert ("✅ J'ai retiré / déposé : relancer maintenant", "d:wdrchk") in [b for row in kb for b in row]
     running["v"] = True
     _, kb = dash._render_withdrawals(time.time())
     flat = [b for row in kb for b in row]

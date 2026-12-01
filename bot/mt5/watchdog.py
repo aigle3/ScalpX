@@ -164,16 +164,23 @@ class Watchdog:
         return launched
 
     # ---- Bot 4.15.0 : terminal « garé » à 500 (CPU libéré), relancé après le retrait -------------------------------------
+    # Bot 4.17.0 : aussi garé quand le capital est insuffisant (solde < seuil de reprise, rien d'ouvert) : 🟧, relancé
+    # toutes les park_probe_s pour voir si un dépôt a été fait. meta park = "1" (500) ou "low" (capital insuffisant).
+    def park_kind(self, iid: str) -> str:
+        v = self.db.meta_get("park:" + iid) or ""
+        return v if v in ("1", "low") else ""
+
     def parked(self, iid: str) -> bool:
-        return self.db.meta_get("park:" + iid) == "1"
+        return self.park_kind(iid) != ""
 
     def unpark(self, iid: str) -> None:
         self.db.meta_set("park:" + iid, "")
+        self.db.meta_set("parklow:" + iid, "")
         self._probe.pop(iid, None)
         self._flat_since.pop(iid, None)
 
     def check_parked_now(self) -> int:
-        """Bouton « J'ai retiré » : les terminaux garés sont relancés au prochain passage. Renvoie leur nombre."""
+        """Bouton « J'ai retiré / déposé » : les terminaux garés sont relancés au prochain passage. Renvoie leur nombre."""
         n = 0
         for inst in self.db.list():
             if self.parked(inst.id) and not self.mgr.is_running(inst):
@@ -181,25 +188,41 @@ class Watchdog:
                 n += 1
         return n
 
+    async def _park(self, inst, kind: str, now: float) -> bool:
+        """Arrêt propre du terminal et marquage « garé ». False si l'arrêt attend une clôture."""
+        r = await self.mgr.stop(inst, force=False)
+        if r == "attente_cloture":
+            return False
+        self.db.meta_set("park:" + inst.id, kind)
+        self.db.meta_set("parkchk:" + inst.id, str(int(now)))
+        self._flat_since.pop(inst.id, None)
+        self._probe.pop(inst.id, None)
+        return True
+
     async def park_tick(self, now: float | None = None) -> None:
-        """500 atteint, positions et ordres fermés, solde ≥ seuil, stable depuis park_delay_s → arrêt propre du terminal.
+        """500 atteint, positions et ordres fermés, solde ≥ seuil, stable depuis park_delay_s → arrêt propre du terminal (🅿️).
+        Capital insuffisant (solde < seuil de reprise, rien d'ouvert, stable) → arrêt propre aussi (🟧, Bot 4.17.0).
         Garé : relancé toutes les park_probe_s (ou sur bouton) ; l'EA reprend seul si le solde est entre le seuil de reprise
-        (inclus) et 500 → le compte reste lancé (confirmé). Toujours à 500 → regaré sans message. Sous le seuil de reprise →
-        regaré, signalé une fois."""
+        (inclus) et 500 → le compte reste lancé (confirmé). Toujours à 500 / toujours sous le minimum → regaré sans message."""
         t = self.cfg.timing
         now = now if now is not None else time.time()
-        if not getattr(t, "park_at_500", False):
+        on500 = bool(getattr(t, "park_at_500", False))
+        onlow = bool(getattr(t, "park_low_capital", False))
+        if not (on500 or onlow):
             return
         insts = self.db.list()
         # Bot 4.15.2 : une seule vérification automatique à la fois (un démarrage de terminal coûte cher en CPU) ;
-        # le bouton « J'ai retiré » (parkchk = 0) les lance toutes sans attendre
+        # le bouton (parkchk = 0) les lance toutes sans attendre
         busy = any(i.id in self._probe and self.mgr.is_running(i) for i in insts)
         for inst in insts:
-            parked = self.parked(inst.id)
+            kind = self.park_kind(inst.id)
+            parked = kind != ""
             running = self.mgr.is_running(inst)
             if parked and not running:
                 if inst.desired_state != ARRETE:
                     continue                             # maintenance, création… : on ne touche à rien
+                if (kind == "1" and not on500) or (kind == "low" and not onlow):
+                    continue
                 raw = self.db.meta_get("parkchk:" + inst.id, "0") or "0"
                 try:
                     last = float(raw)
@@ -211,7 +234,7 @@ class Watchdog:
                     self.db.meta_set("parkchk:" + inst.id, str(int(now)))
                     self._probe[inst.id] = now
                     self._flat_since.pop(inst.id, None)
-                    self.mgr.start(inst)                 # vérification du retrait
+                    self.mgr.start(inst)                 # vérification du retrait / du dépôt
                 continue
             if inst.desired_state != DEMARRE or not running:
                 self._flat_since.pop(inst.id, None)
@@ -223,43 +246,47 @@ class Watchdog:
             if probe is not None and st.ts < probe:      # statut de l'ancien terminal : attendre le nouvel EA
                 continue
             flat = st.positions == 0 and st.ordres == 0 and not st.phase_cloture500
-            if st.etat == "ARRET_500" and flat and st.seuil500_actif and st.solde + 0.005 >= st.seuil_arret:
+            rep = float(getattr(st, "seuil_reprise", 0) or 0)
+            # ---- 500 atteint → 🅿️
+            if on500 and st.etat == "ARRET_500" and flat and st.seuil500_actif and st.solde + 0.005 >= st.seuil_arret:
                 since = self._flat_since.setdefault(inst.id, now)
                 if now - since < (30 if probe is not None else t.park_delay_s):
                     continue
-                r = await self.mgr.stop(inst, force=False)
-                if r == "attente_cloture":
+                first = probe is None and kind != "1"
+                if not await self._park(inst, "1", now):
                     continue
-                self.db.meta_set("park:" + inst.id, "1")
-                self.db.meta_set("parkchk:" + inst.id, str(int(now)))
-                self._flat_since.pop(inst.id, None)
-                if probe is None and not parked:
+                self.db.meta_set("parklow:" + inst.id, "")
+                if first:
                     await self.alert(inst.id, "PARK", f"🅿️ {inst.label} : {st.seuil_arret:.0f} atteints, tout est fermé "
                                                       f"(solde {st.solde:.2f} {st.devise}) → terminal arrêté pour libérer le CPU. "
                                                       f"Après ton retrait, il est relancé tout seul (vérification toutes les "
                                                       f"{max(1, t.park_probe_s // 60)} min, ou tout de suite avec « ✅ J'ai retiré » "
                                                       f"dans 💸 Retraits).", 1)
-                self._probe.pop(inst.id, None)
+                continue
+            # ---- capital insuffisant → 🟧 (compte vide/neuf à 0 exclu : en attente du premier dépôt / de la création)
+            if onlow and flat and rep > 0 and 0.005 < st.solde and st.solde + 0.005 < rep:
+                since = self._flat_since.setdefault(inst.id, now)
+                if now - since < (60 if probe is not None else t.park_delay_s):
+                    continue
+                first = self.db.meta_get("parklow:" + inst.id) != "1"
+                if not await self._park(inst, "low", now):
+                    continue
+                if first:
+                    self.db.meta_set("parklow:" + inst.id, "1")
+                    await self.alert(inst.id, "PARKLOW", f"🟧 {inst.label} : capital insuffisant (solde {st.solde:.2f} {st.devise} "
+                                                         f"< minimum {rep:.0f}), rien d'ouvert → terminal arrêté pour libérer le "
+                                                         f"CPU. Il est relancé toutes les {max(1, t.park_probe_s // 60)} min pour "
+                                                         f"vérifier : dès que le solde atteint {rep:.0f}, il repart tout seul.", 1)
                 continue
             self._flat_since.pop(inst.id, None)
             if not parked:
                 continue
-            if st.etat in ("ACTIF", "PAUSE"):            # l'EA a constaté le retrait et repris
+            if st.etat in ("ACTIF", "PAUSE") and (rep <= 0 or st.solde + 0.005 >= rep):   # retrait / dépôt constaté
                 self.unpark(inst.id)
-                await self.alert(inst.id, "UNPARK", f"▶️ {inst.label} : retrait constaté (solde {st.solde:.2f} {st.devise}) → "
-                                                    f"terminal relancé, le trading reprend.", 1)
-            elif st.etat == "ARRET_500" and flat and st.solde + 0.005 < st.seuil_reprise and probe is not None \
-                    and now - probe > 60:
-                await self.mgr.stop(inst, force=False)   # trop retiré : rien à trader, regaré
-                if self.db.meta_get("parklow:" + inst.id) != "1":
-                    self.db.meta_set("parklow:" + inst.id, "1")
-                    await self.alert(inst.id, "PARK", f"🅿️ {inst.label} : solde {st.solde:.2f} {st.devise} sous le minimum "
-                                                      f"({st.seuil_reprise:.0f}) → terminal de nouveau arrêté. Dépose pour "
-                                                      f"atteindre {st.seuil_reprise:.0f}, il repartira tout seul.", 1)
-                self._probe.pop(inst.id, None)
-                continue
-            if st.etat != "ARRET_500" or st.solde + 0.005 >= st.seuil_reprise:
-                self.db.meta_set("parklow:" + inst.id, "")
+                msg = (f"▶️ {inst.label} : dépôt constaté (solde {st.solde:.2f} {st.devise}) → terminal relancé, le trading reprend."
+                       if kind == "low" else
+                       f"▶️ {inst.label} : retrait constaté (solde {st.solde:.2f} {st.devise}) → terminal relancé, le trading reprend.")
+                await self.alert(inst.id, "UNPARK", msg, 1)
 
     async def tick(self) -> None:
         """Un passage : processus disparus, dossiers manquants, terminaux muets, anomalies."""

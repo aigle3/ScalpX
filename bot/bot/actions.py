@@ -74,7 +74,7 @@ def journal(ctx: Ctx, inst: Instance, text: str, ok: bool, result: str = "") -> 
 
 
 async def action_start(ctx: Ctx, inst: Instance) -> str:
-    ctx.db.meta_set("park:" + inst.id, "")                  # Bot 4.15.0 : une décision manuelle remplace le garage à 500
+    ctx.db.meta_set("park:" + inst.id, "")                  # Bot 4.15.0 : une décision manuelle remplace le garage (500 ou capital)
     if not ctx.mgr.folder_ok(inst):
         journal(ctx, inst, "TERMINAL lancer", False, "dossier introuvable")
         return "❌ Dossier de l'instance introuvable."
