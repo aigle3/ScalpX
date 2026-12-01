@@ -192,6 +192,8 @@ class ParamsUI:
             return f"✅ {head} (preset enregistré ; aucun robot lancé)"
         res = await asyncio.gather(*[send_cmd(self.ctx, m, "SET", [p[0], value]) for m in members])
         bad = [m.label for m, r in zip(members, res) if "Appliqué" not in (r.message or "")]
+        from .presets_ui import mark_synced                    # Bot 4.18.0 : les arrêtés / garés l'auront au démarrage
+        mark_synced(self.ctx.db, [m for m, r in zip(members, res) if "Appliqué" in (r.message or "")], self.store)
         return (f"✅ {head} : preset + {len(members)} robot(s)" if not bad else
                 f"⚠️ {head} : preset enregistré, {len(members) - len(bad)}/{len(members)} robot(s) ; échec : {esc(', '.join(bad[:5]))}")
 

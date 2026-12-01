@@ -21,6 +21,27 @@ from .render import ago, esc
 from .ui import Keyboard, short
 
 PREFIX = "preset:"
+SEEN = "preset_seen:"           # Bot 4.18.0 : empreinte du preset ⭐ actif que le robot a reçue
+
+
+def preset_hash(store: ps.PresetStore) -> str:
+    """Empreinte du preset ⭐ actif (nom + valeurs) ; "" sans preset actif."""
+    if not store.active:
+        return ""
+    vals = store.presets.get(store.active) or {}
+    raw = store.active + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(vals.items()))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def mark_synced(db, insts, store: ps.PresetStore) -> None:
+    """Bot 4.18.0 : ces robots ont reçu le preset ⭐ actif tel qu'il est maintenant. Les autres (arrêtés, garés, injoignables)
+    seront alignés sur lui dès leur prochain démarrage."""
+    h = preset_hash(store)
+    for i in insts:
+        try:
+            db.meta_set(SEEN + i.id, h)
+        except Exception:
+            pass
 
 
 def code_of(name: str) -> str:

@@ -45,7 +45,7 @@ def welcome_empty() -> str:
 
 
 SEP = "━━━━━━━━━━━━━━━━━━"
-ICON_ORDER = (("🟢", "actif"), ("🟠", "alerte"), ("🔴", "arrêté"), ("⚙️", "maint."), ("🔒", "clôture"), ("⚪", "à l'arrêt"), ("🅿️", "garé à 500"), ("🟧", "garé, capital insuffisant"))
+ICON_ORDER = (("🟢", "actif"), ("🟠", "alerte"), ("🔴", "arrêté"), ("⚙️", "maint."), ("🔒", "clôture"), ("⚪", "à l'arrêt"), ("🅿️", "garé au seuil d'arrêt"), ("🟧", "garé, capital insuffisant"))
 
 
 PARKED = ("PARK", "PARKLOW")
@@ -129,10 +129,19 @@ def goal_line(views: list[AccountView], st, now: float) -> str:
             f"{bar(frac)} {frac * 100:.0f} %")
 
 
+def stop_limit(sts) -> str:
+    """Bot 4.18.0 : seuil d'arrêt réglé (preset), au lieu de « 500 » écrit en dur. Plusieurs valeurs : la plus fréquente."""
+    vals = [round(getattr(s, "seuil_arret", 0) or 0) for s in sts if s is not None]
+    vals = [v for v in vals if v > 0]
+    if not vals:
+        return "500"
+    return f"{max(set(vals), key=vals.count):.0f}"
+
+
 def _head(st, npos: int) -> tuple[str, bool]:
     """État du trading (titre) ; second élément : True si le robot est arrêté (pas de ligne « nouvelles séries »)."""
     if st.etat == "ARRET_500":
-        return "🏁 <b>Arrêt à 500</b> : retrait attendu", True
+        return f"🏁 <b>Arrêt à {stop_limit([st])}</b> : retrait attendu", True
     if st.vacances:
         return "🏖 <b>Vacances</b> : aucune nouvelle série", True
     if st.etat == "PAUSE" or (st.objectif_actif and not st.ea_demarre):
@@ -222,7 +231,7 @@ def withdraw_lines(views: list[AccountView], cur: str) -> list[str]:
     if not due:
         return []
     total = sum(v.st.to_retire() for v in due)
-    out = [f"🏁 <b>{len(due)} compte(s) à 500</b> · à retirer <b>{money(total, cur)}</b> :"]
+    out = [f"🏁 <b>{len(due)} compte(s) à {stop_limit([v.st for v in due])}</b> · à retirer <b>{money(total, cur)}</b> :"]
     out += [f"   💸 {esc(v.inst.label)} : <b>{money(v.st.to_retire(), v.st.devise)}</b> (laisser {v.st.seuil_reprise:.0f})"
             for v in due[:6]]
     if len(due) > 6:
@@ -239,6 +248,7 @@ def withdraw_text(views: list[AccountView], history: list, total_all: float, tot
     """💸 Retraits : comptes à 500 (montant, depuis quand), comptes bientôt à 500, derniers retraits."""
     lines = ["💸 <b>Retraits</b>", ""]
     due = due_withdrawals(views)
+    lim = stop_limit([v.st for v in views if not is_parked(v)] or [v.st for v in views])
     if due:
         tot = sum(v.st.to_retire() for v in due)
         lines.append(f"🏁 <b>À retirer maintenant</b> ({len(due)} compte(s)) : <b>{money(tot, cur)}</b>")
@@ -252,11 +262,11 @@ def withdraw_text(views: list[AccountView], history: list, total_all: float, tot
         lines.append(f"Retire la somme indiquée (il reste {ref.seuil_reprise:.0f}) : le robot repart <b>tout seul</b> "
                      f"dès que le solde est entre {ref.seuil_reprise:.0f} et {ref.seuil_arret:.0f}.")
     else:
-        lines.append("✅ Aucun compte à 500 : rien à retirer.")
+        lines.append(f"✅ Aucun compte à {lim} : rien à retirer.")
     near = sorted((v for v in views if v.st is not None and v.st.etat != "ARRET_500" and v.st.progress500() >= near_pct),
                   key=lambda v: -v.st.progress500())
     if near:
-        lines += ["", f"🔜 <b>Bientôt à 500</b> (≥ {near_pct * 100:.0f} %)"]
+        lines += ["", f"🔜 <b>Bientôt à {lim}</b> (≥ {near_pct * 100:.0f} %)"]
         lines.append("<pre>" + esc("\n".join(f"{v.inst.label[:10]:<10} {v.st.solde:>8.2f} {bar(v.st.progress500())} "
                                                 f"{v.st.progress500() * 100:>3.0f}%" for v in near[:8])) + "</pre>")
     lines += ["", "📜 <b>Derniers retraits</b>"]
@@ -277,7 +287,7 @@ def withdraw_reminder(views: list[AccountView], since: dict[str, int], now: floa
         return None
     cur = due[0].st.devise
     tot = sum(v.st.to_retire() for v in due)
-    lines = [f"💸 <b>Rappel : {len(due)} compte(s) à 500</b> attendent un retrait ({money(tot, cur)}) :"]
+    lines = [f"💸 <b>Rappel : {len(due)} compte(s) à {stop_limit([v.st for v in due])}</b> attendent un retrait ({money(tot, cur)}) :"]
     for v in due:
         t0 = since.get(v.inst.id, 0)
         lines.append(f"   • {esc(v.inst.label)} : <b>{money(v.st.to_retire(), v.st.devise)}</b>" + (f" (depuis {ago(now - t0)})" if t0 else ""))

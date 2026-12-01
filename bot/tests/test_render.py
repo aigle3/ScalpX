@@ -244,3 +244,16 @@ def test_comptes_gares_hors_objectif_et_sans_position():
     assert "🎯 <b>Objectif</b> : +6.00 / +10.00 EUR" in txt                   # seul le compte actif compte
     line = next(l for l in txt.splitlines() if "0.44" in l)
     assert line.startswith("🟧") and "🎯" not in line
+
+
+def test_retraits_suivent_le_seuil_d_arret_du_preset():
+    """Bot 4.18.0 : seuil d'arrêt réglé à 1000 → plus aucun « 500 » écrit en dur dans 💸 Retraits / le rappel / l'accueil."""
+    now = time.time()
+    a = view(1, objectif_actif=False, etat="ARRET_500", solde=1012.0, seuil_arret=1000, seuil_reprise=200)
+    b = view(2, objectif_actif=False, solde=900.0, solde_plus_flottant_ea=900.0, seuil_arret=1000, seuil_reprise=200)
+    txt = render.withdraw_text([a, b], [], 0.0, 0.0, {}, "EUR", now, {})
+    assert "812.00" in txt and "Bientôt à 1000" in txt and "entre 200 et 1000" in txt and "500" not in txt
+    assert "Rappel : 1 compte(s) à 1000" in render.withdraw_reminder([a, b], {}, now)
+    assert "Aucun compte à 1000" in render.withdraw_text([b], [], 0.0, 0.0, {}, "EUR", now, {})
+    home = render.home_text([a], totals([a]), {}, "EUR", "2", "6", False, 1.0, now)
+    assert "1 compte(s) à 1000" in home or "Arrêt à 1000" in home

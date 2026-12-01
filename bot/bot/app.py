@@ -484,6 +484,10 @@ async def j_presets(context: ContextTypes.DEFAULT_TYPE) -> None:
     await svc(context).router.check_presets()
 
 
+async def j_preset_align(context: ContextTypes.DEFAULT_TYPE) -> None:
+    await svc(context).router.align_stale()             # Bot 4.18.0 : robots relancés → preset ⭐ actuel
+
+
 async def j_dash(context: ContextTypes.DEFAULT_TYPE) -> None:
     await svc(context).dash.refresh()
 
@@ -803,6 +807,7 @@ def build_application(cfg: Config, ctx_factory) -> Application:
     jq.run_repeating(timed(j_clean), interval=60, first=30, job_kwargs=JOB_KW)
     jq.run_repeating(timed(j_flush), interval=max(1, cfg.alerts.batch_window_s), first=4, job_kwargs=JOB_KW)
     jq.run_repeating(timed(j_presets), interval=max(60, t.presets_check_s), first=90, job_kwargs=JOB_KW)  # robots conformes au preset ⭐ ?
+    jq.run_repeating(timed(j_preset_align), interval=30, first=45, job_kwargs=JOB_KW)   # Bot 4.18.0 : arrêtés / garés relancés
     jq.run_repeating(timed(j_dash), interval=2, first=5, job_kwargs=JOB_KW)        # refresh() : toutes les refresh_s, republication après repost_s
     jq.run_repeating(timed(j_watchdog), interval=t.watchdog_interval_s, first=20, job_kwargs=JOB_KW)
     jq.run_repeating(timed(j_pin), interval=60, first=30, job_kwargs=JOB_KW)          # Bot 4.12.0 : 1 processeur par terminal

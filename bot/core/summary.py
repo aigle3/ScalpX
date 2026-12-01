@@ -40,7 +40,7 @@ def snapshot(cfg: Config, db: Database, status: StatusReader, is_running, folder
         pk = db.meta_get("park:" + inst.id) if not running else ""
         if pk == "1":                                                        # Bot 4.15.0 : garé à 500, pas une anomalie
             h = Health("🅿️", "PARK",
-                       ["🅿️ 500 atteint : terminal arrêté (CPU libéré), relancé tout seul après le retrait"])
+                       ["🅿️ seuil d'arrêt atteint : terminal arrêté (CPU libéré), relancé tout seul après le retrait"])
         elif pk == "low":                                                    # Bot 4.17.0 : garé, capital insuffisant
             h = Health("🟧", "PARKLOW",
                        ["🟧 capital insuffisant : terminal arrêté (CPU libéré), vérifié toutes les 20 min, repart tout seul après un dépôt"])

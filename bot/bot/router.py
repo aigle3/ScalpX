@@ -1415,8 +1415,12 @@ class Router:
             else:
                 lines.append(f"⚠️ <b>{esc(i.label)}</b> : refusé par l'EA : {esc(pui._keys_text(bad))}")
         good = sum(1 for ok, _, _, err in res if ok and not err)
+        pui.mark_synced(self.ctx.db, [i for i, (ok, _, _, err) in zip(insts, res) if ok and not err], self.dash.store)
+        others = [i for i in self.ctx.db.list() if i.id not in {x.id for x in insts}]
+        later = (f"\n⏳ {len(others)} robot(s) arrêté(s) / garé(s) : preset appliqué automatiquement à leur prochain démarrage"
+                 if others else "")
         await self.sender.edit(self.chat_id, mid, f"📤 <b>Preset « {esc(name)} »</b> ⭐ actif : {good}/{len(insts)} robot(s) conforme(s)\n"
-                               + "\n".join(lines) + (f"\n{note}" if note else ""), [[("✖ Fermer", "d:close")]])
+                               + "\n".join(lines) + later + (f"\n{note}" if note else ""), [[("✖ Fermer", "d:close")]])
         await self.check_presets()
 
     async def _preset_compare(self, name: str) -> None:
@@ -2187,6 +2191,7 @@ class Router:
         if not ok:
             return f"⚠️ Preset « {esc(store.active)} » : refusé par l'EA pour {esc(pui._keys_text(bad))}.{retry}"
         self.ctx.db.meta_set(f"preset_ok:{iid}", "1")
+        pui.mark_synced(self.ctx.db, [inst], store)
         return f"💾 Preset « {esc(store.active)} » appliqué" + (f" ({n} réglage(s) ajusté(s))." if n else " (déjà conforme).")
 
     async def _align_new(self, store, insts, chk) -> None:
@@ -2201,9 +2206,51 @@ class Router:
             if not err and ok:
                 chk.diffs.pop(i.label, None)
                 self.ctx.db.meta_set(f"preset_ok:{i.id}", "1")
+                pui.mark_synced(self.ctx.db, [i], store)
                 log.info("nouveau compte %s : preset « %s » réappliqué (%d réglage(s))", i.label, store.active, n)
             elif bad:
                 chk.diffs[i.label] = bad
+
+    async def align_stale(self, insts=None) -> list[tuple[str, int]]:
+        """Bot 4.18.0 : robot lancé qui n'a pas reçu le preset ⭐ actif actuel (il était arrêté, garé 🟧 / 🅿️ ou injoignable
+        quand le preset a changé) → preset réappliqué (seules les différences), dès qu'il répond. Toutes les 30 s ; rien n'est
+        relu tant que tous les robots lancés sont à jour. Un réglage fait à la main sur un compte n'est pas touché tant que le
+        preset ne change pas. Renvoie [(compte, nb de réglages changés)]."""
+        store = self.dash.store
+        h = pui.preset_hash(store)
+        if not h:
+            return []
+        if insts is None:
+            insts = await asyncio.to_thread(self._running)
+        db = self.ctx.db
+        if db.meta_get("preset_seen_init") != "1":       # 1re fois : les robots lancés sont gardés tels quels (réglages à la
+            pui.mark_synced(db, insts, store)              # main respectés) ; les arrêtés / garés seront alignés au démarrage
+            db.meta_set("preset_seen_init", "1")
+            return []
+        stale = [i for i in insts if (db.meta_get(pui.SEEN + i.id) or "") != h]
+        if not stale:
+            return []
+        values = store.presets[store.active]
+        done = []
+        for i, (ok, n, bad, err) in zip(stale, await asyncio.gather(*[pui.apply_to(self.ctx, i, values) for i in stale])):
+            if err or not ok:                              # EA pas encore prêt / réglage refusé : nouvel essai dans 30 s
+                continue
+            pui.mark_synced(db, [i], store)
+            if n:
+                done.append((i.label, n))
+                log.info("preset « %s » réappliqué à %s au démarrage (%d réglage(s))", store.active, i.label, n)
+                try:
+                    db.add_action(i.id, f"PRESET {store.active} réappliqué", True, f"{n} réglage(s) (robot arrêté lors du changement)")
+                except Exception:
+                    log.exception("journal des actions")
+        if done:
+            txt = ", ".join(f"{esc(lbl)} ({n})" for lbl, n in done[:15])
+            try:
+                await self.sender.send(self.chat_id, f"🔄 Preset « {esc(store.active)} » ⭐ réappliqué au redémarrage : {txt} "
+                                                     "réglage(s) mis à jour.", None, True)
+            except Exception:
+                log.exception("message preset réappliqué")
+        return done
 
     async def check_presets(self) -> None:
         """Compare les réglages de chaque robot lancé au preset actif (toutes les 5 min et après une application)."""
@@ -2214,6 +2261,7 @@ class Router:
         t0 = time.monotonic()
         insts = await asyncio.to_thread(self._running)                 # parcours des processus : hors de la boucle du bot
         t1 = time.monotonic()
+        await self.align_stale(insts)
         chk = await pui.check_all(self.ctx, store, insts)
         await self._align_new(store, insts, chk)
         self.dash.preset_check = chk

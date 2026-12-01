@@ -1108,6 +1108,7 @@ async def test_presets_centraux_creer_appliquer_modifier_controler(svc):
         await router.on_callback(f"p:{c}:s{idx}:1")
         assert await _until(lambda: ea.accounts[a.id]["params"]["fast"] == "13" and ea.accounts[b.id]["params"]["fast"] == "13")
         assert dash.store.presets["base"]["fast"] == "13"
+        assert await _until(lambda: all(ctx.db.meta_get(pui.SEEN + i.id) == pui.preset_hash(dash.store) for i in (a, b)))
         # un robot changé à la main : 🟠 sur l'accueil après le contrôle (compte déjà aligné : pas de réalignement auto)
         ctx.db.meta_set(f"preset_ok:{b.id}", "1")
         ea.accounts[b.id]["params"]["lot"] = "0.05 lot"
@@ -2096,5 +2097,36 @@ async def test_grille_max_suit_atr_max(svc):
         await dash.params.set_value(tgt, pu.find("f_atr"), "0")
         await dash.params.set_value(tgt, pu.find("atrmax"), "900")
         assert dash.store.presets["Martin"]["gridmax"] == "1200"          # filtre ATR coupé : pas de lien
+    finally:
+        await ea.stop()
+
+
+@pytest.mark.asyncio
+async def test_preset_reapplique_aux_robots_arretes_a_leur_demarrage(svc):
+    """Bot 4.18.0 : un robot arrêté / garé quand le preset ⭐ change reçoit le preset dès qu'il redémarre ;
+    un robot lancé qui a reçu le changement garde ses réglages faits à la main."""
+    from bot import presets_ui as pui
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    st = ctx_stack(svc)
+    a = seed(st, 91, "Demo-Server 1")
+    b = seed(st, 92, "Demo-Server 1")
+    dash.store.put("Martin", {"lot": "0.03"})
+    dash.store.set_active("Martin")
+    ea.start()
+    await asyncio.sleep(0.3)
+    try:
+        for i in (a, b):
+            ea.accounts.setdefault(i.id, {})["params"] = {**DEFAULT_PARAMS_T, "lot": "0.03 lot", "fast": "12"}
+        assert await router.align_stale([a]) == []                     # 1re fois : robots lancés gardés tels quels
+        ea.accounts[a.id]["params"]["lot"] = "0.05 lot"                  # a : réglé à la main
+        dash.store.set_value("Martin", "fast", "14")                     # b arrêté pendant le changement
+        pui.mark_synced(ctx.db, [a], dash.store)                         # a l'a reçu (SET envoyé aux robots lancés)
+        assert await router.align_stale([a]) == []                       # rien à faire, rien relu
+        done = await router.align_stale([a, b])                          # b redémarre
+        assert [lbl for lbl, _ in done] == [b.label]
+        assert ea.accounts[b.id]["params"]["lot"] == "0.03 lot" and ea.accounts[b.id]["params"]["fast"] == "14"
+        assert ea.accounts[a.id]["params"]["lot"] == "0.05 lot"           # réglage à la main respecté
+        assert any("réappliqué au redémarrage" in m[1] for m in sender.sent)
+        assert await router.align_stale([a, b]) == []                    # déjà fait : plus rien
     finally:
         await ea.stop()

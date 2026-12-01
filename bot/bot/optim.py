@@ -443,9 +443,12 @@ class Optimizer:
         de BASE (nouveaux comptes)."""
         res = await asyncio.gather(*[act.send_cmd(self.ctx, i, "SET", [key, raw]) for i in insts], return_exceptions=True)
         ok = 0
+        goods = []
         for i, r in zip(insts, res):
             good = not isinstance(r, Exception) and getattr(r, "ok", False)
             ok += 1 if good else 0
+            if good:
+                goods.append(i)
             if not good:
                 log.warning("SET %s=%s → %s : %s", key, raw, i.label, r if isinstance(r, Exception) else getattr(r, "message", "?"))
         store = self.r.dash.store
@@ -461,6 +464,8 @@ class Optimizer:
                 if new is not None:
                     self.note(f"grille max → {new} pts (multiplicateur ATR × ATR max)")
                     await self._apply(insts, "gridmax", new)
+            from .presets_ui import mark_synced                # Bot 4.18.0 : comptes arrêtés / garés alignés au démarrage
+            mark_synced(self.ctx.db, goods, store)
         return ok
 
     # ---- Bot 3.3.0 : ♻️ réinitialisation (cycle + preset de base d'avant la 1re optimisation)
