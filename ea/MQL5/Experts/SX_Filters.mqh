@@ -306,6 +306,13 @@ bool EntryAllowed(string &why)
    if(!g_enabled)        { why = "Robot en pause"; return false; }
    if(!g_configOK)       { why = "Paramètres non validés"; return false; }
    if(!g_goalActive)     { why = "Aucun objectif actif"; return false; }
+   // [ARCHI] début : 9.0.0 : pas de nouvelle série sous le seuil de reprise (ordres refusés « marge insuffisante » en boucle)
+   if(PDbl(P_SEUIL_REPRISE) > 0 && AccountInfoDouble(ACCOUNT_BALANCE) + 0.005 < PDbl(P_SEUIL_REPRISE))
+   {
+      why = "Capital insuffisant (" + F2(AccountInfoDouble(ACCOUNT_BALANCE)) + " < " + F0(PDbl(P_SEUIL_REPRISE)) + ")";
+      return false;
+   }
+   // [ARCHI] fin
    if(GetTickCount64() < g_cooldownUntilMs) { why = "Pause après objectif"; return false; }
    string w;
    if(!TradeEnvOK(w))    { why = w; return false; }
