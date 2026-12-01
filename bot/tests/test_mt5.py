@@ -1042,11 +1042,11 @@ async def test_garage_capital_insuffisant_apres_perte(stack, monkeypatch):
     sts[inst.id].version = ""
     v = snapshot(cfg, db, wd.status, mgr.is_running, lambda i: True, "")[0]
     assert v.health.icon == "🟧" and not v.health.alert
-    await wd.park_tick(t0 + 1030 + 1000)                               # moins de 20 min : rien
+    await wd.park_tick(t0 + 1030 + 1700)                               # moins de 30 min : rien
     assert not starts
-    await wd.park_tick(t0 + 1030 + 1200)                               # 20 min : relancé pour vérifier
+    await wd.park_tick(t0 + 1030 + 1800)                               # 30 min : relancé pour vérifier
     assert starts == [inst.id]
-    p = t0 + 2230
+    p = t0 + 2830
     sts[inst.id] = _P(etat="ACTIF", solde=120.0, ts=p + 10)
     await wd.park_tick(p + 10)
     sts[inst.id] = _P(etat="ACTIF", solde=120.0, ts=p + 75)

@@ -36,7 +36,7 @@ Un seul VPS Ubuntu · un terminal MT5 par compte · un bot Telegram central · z
 | 🏦 **Tous courtiers MT5** | RoboForex prêt d'office ; tout autre courtier s'ajoute depuis Telegram avec le lien de son installeur MT5 pour PC. |
 | 🛟 **Autoréparation** | Terminal disparu, EA muet ou **plus aucun prix reçu** : le terminal est relancé tout seul (3 fois par heure au plus) et Telegram confirme le retour à la normale. Sans prix, l'EA continue de gérer ses sorties (TP, objectif, seuil 500) et supprime les ordres orphelins. |
 | 🅿️ **Terminal garé à 500** | Compte à 500 et tout fermé : son terminal est arrêté pour libérer le CPU. Après le retrait (vérifié toutes les 20 min, un terminal à la fois, ou tout de suite avec « ✅ J'ai retiré »), il est relancé et reprend seul. |
-| 🟧 **Terminal garé si capital insuffisant** | Après une perte, solde sous le minimum (200) et tout fermé : le terminal est arrêté pour libérer le CPU (affiché en orange). Il est revérifié toutes les 20 min et repart seul dès que le solde atteint le minimum (après un dépôt). |
+| 🟧 **Terminal garé si capital insuffisant** | Après une perte, solde sous le minimum (200) et tout fermé : le terminal est arrêté pour libérer le CPU (affiché en orange). Il est revérifié toutes les 30 min et repart seul dès que le solde atteint le minimum (après un dépôt). |
 | 🔄 **Preset toujours à jour** | Un robot arrêté ou garé quand le preset actif change reçoit automatiquement le nouveau preset dès qu'il redémarre. |
 | 🪶 **Terminaux légers** | Aucun affichage sur les graphiques MT5 (masqués) : tout se lit et se règle dans Telegram. |
 | 💾 **Presets** | Réglages nommés (ex. « Martin ») appliqués à un ou plusieurs comptes, importés / exportés par fichier. |

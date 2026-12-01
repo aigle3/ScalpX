@@ -61,6 +61,7 @@ class Timing(BaseModel):
     park_at_500: bool = True               # Bot 4.15.0 : compte à 500 (ARRET_500, rien d'ouvert, solde ≥ seuil) → terminal arrêté
     park_low_capital: bool = True          # Bot 4.17.0 : capital insuffisant (solde < seuil de reprise, rien d'ouvert) → terminal arrêté (🟧)
     park_delay_s: int = 120                # … après ce délai de stabilité (notifications parties)
+    park_low_probe_s: int = 1800           # Bot 4.18.1 : garé 🟧 (capital insuffisant) : relancé pour vérifier toutes les 30 min
     park_probe_s: int = 1200               # terminal « garé » relancé pour vérifier le retrait toutes les … s (bouton : tout de suite)
                                            # Bot 4.15.2 : une seule vérification à la fois ; 4.15.3 : 20 min
     sans_prix_restart_s: int = 300         # Bot 4.14.0 : EA vivant mais AUCUN prix reçu depuis ce délai alors que d'autres comptes

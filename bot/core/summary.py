@@ -43,7 +43,7 @@ def snapshot(cfg: Config, db: Database, status: StatusReader, is_running, folder
                        ["🅿️ seuil d'arrêt atteint : terminal arrêté (CPU libéré), relancé tout seul après le retrait"])
         elif pk == "low":                                                    # Bot 4.17.0 : garé, capital insuffisant
             h = Health("🟧", "PARKLOW",
-                       ["🟧 capital insuffisant : terminal arrêté (CPU libéré), vérifié toutes les 20 min, repart tout seul après un dépôt"])
+                       ["🟧 capital insuffisant : terminal arrêté (CPU libéré), vérifié toutes les 30 min, repart tout seul après un dépôt"])
         ver = (st.version if st and st.version else inst.ea_version)
         outdated = bool(base_version and ver and ver != base_version)
         out.append(AccountView(inst, st, h, running, outdated))

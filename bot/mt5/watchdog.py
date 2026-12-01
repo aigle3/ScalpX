@@ -229,7 +229,8 @@ class Watchdog:
                 except ValueError:
                     last = 0.0
                 asked = raw == "0"
-                if now - last >= t.park_probe_s and (asked or not busy):
+                every = getattr(t, "park_low_probe_s", t.park_probe_s) if kind == "low" else t.park_probe_s
+                if now - last >= every and (asked or not busy):
                     busy = True
                     self.db.meta_set("parkchk:" + inst.id, str(int(now)))
                     self._probe[inst.id] = now
@@ -275,7 +276,7 @@ class Watchdog:
                     self.db.meta_set("parklow:" + inst.id, "1")
                     await self.alert(inst.id, "PARKLOW", f"🟧 {inst.label} : capital insuffisant (solde {st.solde:.2f} {st.devise} "
                                                          f"< minimum {rep:.0f}), rien d'ouvert → terminal arrêté pour libérer le "
-                                                         f"CPU. Il est relancé toutes les {max(1, t.park_probe_s // 60)} min pour "
+                                                         f"CPU. Il est relancé toutes les {max(1, getattr(t, 'park_low_probe_s', t.park_probe_s) // 60)} min pour "
                                                          f"vérifier : dès que le solde atteint {rep:.0f}, il repart tout seul.", 1)
                 continue
             self._flat_since.pop(inst.id, None)
