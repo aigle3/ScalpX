@@ -48,13 +48,25 @@ SEP = "━━━━━━━━━━━━━━━━━━"
 ICON_ORDER = (("🟢", "actif"), ("🟠", "alerte"), ("🔴", "arrêté"), ("⚙️", "maint."), ("🔒", "clôture"), ("⚪", "à l'arrêt"), ("🅿️", "garé à 500"), ("🟧", "garé, capital insuffisant"))
 
 
+PARKED = ("PARK", "PARKLOW")
+
+
+def is_parked(v: AccountView) -> bool:
+    """Bot 4.17.1 : terminal garé (🅿️ 500 / 🟧 capital insuffisant) : son dernier statut est celui d'avant l'arrêt."""
+    return getattr(v.health, "code", "") in PARKED
+
+
 def home_line(v: AccountView, label_w: int = 10) -> str:
     """Ligne compacte de l'accueil : icône, nom, solde, barre.
-    Objectif en cours sur ce compte → barre de l'objectif (🎯) ; sinon → progression vers le seuil d'arrêt (500)."""
+    Objectif en cours sur ce compte → barre de l'objectif (🎯) ; sinon → progression vers le seuil d'arrêt (500).
+    Compte garé : jamais de 🎯 (ancien statut), progression vers 500."""
     name = v.inst.label[:label_w].ljust(label_w)
     if v.st is None:
         return f"{v.health.icon} {name} {'—':>9}"
     st = v.st
+    if is_parked(v):
+        pct = int(round(min(st.progress500(), 9.99) * 100))
+        return f"{v.health.icon} {name} {st.solde:>9.2f} {bar(st.progress500())} {pct:>3}%"
     if st.objectif_actif:
         frac = max(0.0, min(st.objectif_progression, 100.0)) / 100
         return f"{v.health.icon} {name} {st.solde:>9.2f} {bar(frac)} {frac * 100:>3.0f}% 🎯"
@@ -352,9 +364,10 @@ def home_text(views: list[AccountView], t: Totals, vps: dict[str, float], cur: s
               extra_alerts: list[str] | None = None) -> str:
     """Accueil compact : état du trading, argent, alertes, puis une ligne par compte (objectif 🎯 ou vers 500)."""
     c = "" if t.currency_mixed else cur
-    tb = trading_block(views, now)
+    live = [v for v in views if not is_parked(v)]            # Bot 4.17.1 : comptes garés hors état du trading / objectif
+    tb = trading_block(live, now)
     lines = [f"📊 <b>ScalpX</b> {time.strftime('%H:%M', time.localtime(now))} · {tb[0]}"]
-    ml = mode_line(views, now)
+    ml = mode_line(live, now)
     if ml:
         lines.append(ml)
     lines.append(SEP)
@@ -387,9 +400,9 @@ def home_text(views: list[AccountView], t: Totals, vps: dict[str, float], cur: s
     if data_age_s is not None and data_age_s > 45:
         lines.append(f"⚠️ données vieilles de {ago(data_age_s)}")
     lines.append(SEP)
-    ref = trading_ref(views, now)
-    if any(v.st is not None and v.st.objectif_actif for v in views):
-        lines.append(goal_line(views, ref, now))
+    ref = trading_ref(live, now) or trading_ref(views, now)
+    if any(v.st is not None and v.st.objectif_actif for v in live):
+        lines.append(goal_line(live, ref, now))
     else:
         lim = f"{ref.seuil_arret:.0f}" if ref is not None and ref.seuil_arret > 0 else "500"
         nxt = next_launch(ref)

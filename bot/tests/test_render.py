@@ -230,3 +230,17 @@ def test_compte_en_objectif_sans_position_explique():
     assert "⏳ 3 sans position : Spread trop large (51 &gt; 50 pts)" in txt or "⏳ 3 sans position : Spread trop large (51 > 50 pts)" in txt
     assert "⏳ 4 sans position : entrée manquée" in txt and "⏳ 5" not in txt
     assert "⏳" not in block(view(1, positions=0), view(2, positions=0))     # personne ne trade : rien de plus
+
+
+def test_comptes_gares_hors_objectif_et_sans_position():
+    """Bot 4.17.1 : un compte garé (🟧 / 🅿️) garde son ancien statut : ni 🎯, ni « sans position », ni compté dans l'objectif."""
+    a = view(1, objectif_depart=200.0, objectif_cible=210.0, objectif_progression=60.0, solde=206.0, positions=2)
+    b = view(2, objectif_depart=0.4, objectif_cible=0.41, objectif_progression=0.0, solde=0.44, positions=0,
+             raison_blocage="Hausse mais prix sous l'EMA rapide")
+    b.health = Health("🟧", "PARKLOW", ["capital insuffisant"])
+    b.running = False
+    txt = render.home_text([a, b], totals([a, b]), {}, "EUR", "2", "6", False, 1.0, time.time())
+    assert "sans position" not in txt
+    assert "🎯 <b>Objectif</b> : +6.00 / +10.00 EUR" in txt                   # seul le compte actif compte
+    line = next(l for l in txt.splitlines() if "0.44" in l)
+    assert line.startswith("🟧") and "🎯" not in line
