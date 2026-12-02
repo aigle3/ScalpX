@@ -2116,8 +2116,10 @@ async def test_preset_reapplique_aux_robots_arretes_a_leur_demarrage(svc):
     await asyncio.sleep(0.3)
     try:
         for i in (a, b):
-            ea.accounts.setdefault(i.id, {})["params"] = {**DEFAULT_PARAMS_T, "lot": "0.03 lot", "fast": "12"}
-        assert await router.align_stale([a]) == []                     # 1re fois : robots lancés gardés tels quels
+            ea.accounts.setdefault(i.id, {})["params"] = {**DEFAULT_PARAMS_T, "lot": "0.01 lot", "fast": "12"}
+        ea.accounts[b.id]["params"]["lot"] = "0.03 lot"
+        assert [l for l, _ in await router.align_stale([a])] == [a.label]   # 1re fois : remise à niveau complète (lot 0.03)
+        assert await router.align_stale([a]) == []
         ea.accounts[a.id]["params"]["lot"] = "0.05 lot"                  # a : réglé à la main
         dash.store.set_value("Martin", "fast", "14")                     # b arrêté pendant le changement
         pui.mark_synced(ctx.db, [a], dash.store)                         # a l'a reçu (SET envoyé aux robots lancés)

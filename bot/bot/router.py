@@ -2223,10 +2223,10 @@ class Router:
         if insts is None:
             insts = await asyncio.to_thread(self._running)
         db = self.ctx.db
-        if db.meta_get("preset_seen_init") != "1":       # 1re fois : les robots lancés sont gardés tels quels (réglages à la
-            pui.mark_synced(db, insts, store)              # main respectés) ; les arrêtés / garés seront alignés au démarrage
-            db.meta_set("preset_seen_init", "1")
-            return []
+        if db.meta_get("preset_seen_v2") != "1":         # Bot 4.18.2 : la 4.18.0 avait marqué « à jour » les robots lancés à
+            for i in db.list():                            # l'installation, même relancés avec un ancien preset (seuil 500 au
+                db.meta_set(pui.SEEN + i.id, "")           # lieu de 1000) → une remise à niveau complète, une seule fois
+            db.meta_set("preset_seen_v2", "1")
         stale = [i for i in insts if (db.meta_get(pui.SEEN + i.id) or "") != h]
         if not stale:
             return []
