@@ -243,7 +243,8 @@ def test_comptes_gares_hors_objectif_et_sans_position():
     assert "sans position" not in txt
     assert "🎯 <b>Objectif</b> : +6.00 / +10.00 EUR" in txt                   # seul le compte actif compte
     line = next(l for l in txt.splitlines() if "0.44" in l)
-    assert line.startswith("🟧") and "🎯" not in line
+    assert "🟧" in line and "🎯" not in line and "manque 124.56" in line
+    assert "🟧 <b>Capital insuffisant</b>" in txt and "🎯 <b>En objectif</b> · 1" in txt
 
 
 def test_retraits_suivent_le_seuil_d_arret_du_preset():
@@ -257,3 +258,18 @@ def test_retraits_suivent_le_seuil_d_arret_du_preset():
     assert "Aucun compte à 1000" in render.withdraw_text([b], [], 0.0, 0.0, {}, "EUR", now, {})
     home = render.home_text([a], totals([a]), {}, "EUR", "2", "6", False, 1.0, now)
     assert "1 compte(s) à 1000" in home or "Arrêt à 1000" in home
+
+
+def test_accueil_range_par_groupe():
+    """Bot 4.19.0 : comptes rangés par groupe, dans l'ordre : alertes, objectif, attente, pause, retrait, garés, capital, arrêtés."""
+    g = view(1, objectif_actif=True, objectif_depart=200.0, objectif_cible=210.0, objectif_progression=50.0, solde=205.0)
+    w = view(2, objectif_actif=False, solde=300.0, solde_plus_flottant_ea=300.0, seuil_arret=1000, seuil_reprise=200)
+    d = view(3, objectif_actif=False, etat="ARRET_500", solde=1012.0, seuil_arret=1000, seuil_reprise=200)
+    k = view(4, objectif_actif=False, solde=0.3, seuil_reprise=200)
+    k.health = Health("🟧", "PARKLOW", ["capital insuffisant"])
+    k.running = False
+    txt = render.home_text([k, d, w, g], totals([k, d, w, g]), {}, "EUR", "2", "6", False, 1.0, time.time())
+    order = [txt.index(t) for t in ("🎯 <b>En objectif</b> · 1", "🟢 <b>En attente d'un signal</b> · 1",
+                                    "🏁 <b>Retrait attendu</b> · 1", "🟧 <b>Capital insuffisant</b>")]
+    assert order == sorted(order)
+    assert "→ retirer 812.00" in txt and "manque 199.70" in txt

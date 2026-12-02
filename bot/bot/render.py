@@ -295,6 +295,67 @@ def withdraw_reminder(views: list[AccountView], since: dict[str, int], now: floa
     return "\n".join(lines)
 
 
+HOME_GROUPS = (("alert", "⚠️ <b>À vérifier</b>"), ("goal", "🎯 <b>En objectif</b>"), ("wait", "🟢 <b>En attente d'un signal</b>"),
+               ("pause", "⏸ <b>En pause</b>"), ("due", "🏁 <b>Retrait attendu</b>"), ("park", "🅿️ <b>Garés au seuil d'arrêt</b>"),
+               ("low", "🟧 <b>Capital insuffisant</b> (vérifiés toutes les 30 min)"), ("off", "⚪ <b>Arrêtés / maintenance</b>"))
+
+
+def home_group(v: AccountView) -> str:
+    """Bot 4.19.0 : groupe d'un compte sur l'accueil."""
+    code = getattr(v.health, "code", "")
+    if code == "PARKLOW":
+        return "low"
+    if code == "PARK":
+        return "park"
+    if v.health.icon in ("🟠", "🔴"):
+        return "alert"
+    st = v.st
+    if st is None or v.health.icon != "🟢":
+        return "off"
+    if st.etat == "ARRET_500":
+        return "due"
+    if st.etat == "PAUSE":
+        return "pause"
+    return "goal" if st.objectif_actif else "wait"
+
+
+def group_line(v: AccountView, grp: str, label_w: int = 10) -> str:
+    """Ligne d'un compte selon son groupe : montant à retirer (🏁 / 🅿️), montant manquant (🟧), sinon ligne habituelle."""
+    st = v.st
+    name = v.inst.label[:label_w].ljust(label_w)
+    if st is not None and grp in ("due", "park"):
+        return f"{v.health.icon} {name} {st.solde:>9.2f} → retirer {st.to_retire():.2f}"
+    if st is not None and grp == "low":
+        miss = (st.seuil_reprise or 0) - st.solde
+        return (f"{v.health.icon} {name} {st.solde:>9.2f} manque {miss:.2f}" if miss > 0.005
+                else f"{v.health.icon} {name} {st.solde:>9.2f} ≥ {st.seuil_reprise:.0f} : relance ≤ 30 min")
+    return home_line(v, label_w)
+
+
+def home_groups(views: list[AccountView], max_lines: int = 40) -> list[str]:
+    """Bot 4.19.0 : comptes de l'accueil rangés par groupe (titre + nombre), triés dans chaque groupe."""
+    by: dict[str, list[AccountView]] = {}
+    for v in views:
+        by.setdefault(home_group(v), []).append(v)
+    out, left = [], max_lines
+    for grp, title in HOME_GROUPS:
+        vs = by.get(grp) or []
+        if not vs or left <= 0:
+            continue
+        if grp == "low":
+            vs.sort(key=lambda v: (-(v.st.solde if v.st else 0), v.inst.label.lower()))
+        elif grp in ("due", "park"):
+            vs.sort(key=lambda v: (-(v.st.to_retire() if v.st else 0), v.inst.label.lower()))
+        else:
+            vs.sort(key=_home_order)
+        out.append(f"{title} · {len(vs)}")
+        out.append("<pre>" + "\n".join(esc(group_line(v, grp)) for v in vs[:left]) + "</pre>")
+        left -= len(vs)
+    if len(views) > max_lines:
+        out.append(f"… et {len(views) - max_lines} autre(s) : 👥 Comptes")
+    return out
+
+
 def _home_order(v: AccountView):
     """Ordre de l'accueil : alertes d'abord, puis comptes en objectif, puis du plus avancé au moins avancé (barre affichée)."""
     st = v.st
@@ -417,10 +478,7 @@ def home_text(views: list[AccountView], t: Totals, vps: dict[str, float], cur: s
         lim = f"{ref.seuil_arret:.0f}" if ref is not None and ref.seuil_arret > 0 else "500"
         nxt = next_launch(ref)
         lines.append(f"🏁 <b>Progression vers {lim}</b>{nxt}")
-    shown = sorted(views, key=_home_order)[:max_lines]
-    lines.append("<pre>" + "\n".join(esc(home_line(v)) for v in shown) + "</pre>")
-    if len(views) > max_lines:
-        lines.append(f"… et {len(views) - max_lines} autre(s) : 👥 Comptes")
+    lines += home_groups(views, max_lines)
     lines.append(f"<i>Bot {esc(bot_v)} · EA {esc(ea_v or '?')}</i>")
     return "\n".join(lines)
 
