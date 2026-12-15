@@ -516,6 +516,12 @@ async def j_opt(context: ContextTypes.DEFAULT_TYPE) -> None:
         s.router._bg(o.run())
 
 
+async def j_weekend(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Bot 4.21.0 : 🌙 mode week-end (samedi 02:00 → dimanche 20:00)."""
+    s = svc(context)
+    s.router._bg(s.router.weekend_tick())               # fermeture / relance longues : hors de la tâche planifiée
+
+
 async def j_watchdog(context: ContextTypes.DEFAULT_TYPE) -> None:
     await svc(context).ctx.watchdog.tick()
 
@@ -810,6 +816,7 @@ def build_application(cfg: Config, ctx_factory) -> Application:
     jq.run_repeating(timed(j_preset_align), interval=30, first=45, job_kwargs=JOB_KW)   # Bot 4.18.0 : arrêtés / garés relancés
     jq.run_repeating(timed(j_dash), interval=2, first=5, job_kwargs=JOB_KW)        # refresh() : toutes les refresh_s, republication après repost_s
     jq.run_repeating(timed(j_watchdog), interval=t.watchdog_interval_s, first=20, job_kwargs=JOB_KW)
+    jq.run_repeating(timed(j_weekend), interval=30, first=40, job_kwargs=JOB_KW)     # Bot 4.21.0 : 🌙 mode week-end
     jq.run_repeating(timed(j_pin), interval=60, first=30, job_kwargs=JOB_KW)          # Bot 4.12.0 : 1 processeur par terminal
     jq.run_repeating(timed(j_opt), interval=60, first=120, job_kwargs=JOB_KW)
     jq.run_repeating(timed(j_build), interval=20, first=40, job_kwargs=JOB_KW)

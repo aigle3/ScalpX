@@ -33,6 +33,10 @@ def snapshot(cfg: Config, db: Database, status: StatusReader, is_running, folder
     """Construit la vue de tous les comptes non archivés. `is_running`/`folder_ok` : callables(Instance)."""
     now = now if now is not None else time.time()
     out: list[AccountView] = []
+    from . import weekend as wk
+    wk_on = wk.active(db)
+    wk_ids = wk.ids(db) if wk_on else set()
+    wk_end = wk.end_label(cfg) if wk_on else ""
     for inst in db.list():
         st = status.read(inst.id)
         running = bool(is_running(inst))
@@ -44,6 +48,8 @@ def snapshot(cfg: Config, db: Database, status: StatusReader, is_running, folder
         elif pk == "low":                                                    # Bot 4.17.0 : garé, capital insuffisant
             h = Health("🟧", "PARKLOW",
                        ["🟧 capital insuffisant : terminal arrêté (CPU libéré), vérifié toutes les 30 min, repart tout seul après un dépôt"])
+        elif wk_on and not running and inst.id in wk_ids and inst.desired_state != DEMARRE:   # Bot 4.21.0 : 🌙 week-end
+            h = Health("🌙", "WEEKEND", [f"🌙 mode week-end : terminal fermé, relancé tout seul {wk_end} (dernier état affiché)"])
         ver = (st.version if st and st.version else inst.ea_version)
         outdated = bool(base_version and ver and ver != base_version)
         out.append(AccountView(inst, st, h, running, outdated))

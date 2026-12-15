@@ -37,6 +37,8 @@ Un seul VPS Ubuntu · un terminal MT5 par compte · un bot Telegram central · z
 | 🛟 **Autoréparation** | Terminal disparu, EA muet ou **plus aucun prix reçu** : le terminal est relancé tout seul (3 fois par heure au plus) et Telegram confirme le retour à la normale. Sans prix, l'EA continue de gérer ses sorties (TP, objectif, seuil 500) et supprime les ordres orphelins. |
 | 🅿️ **Terminal garé à 500** | Compte à 500 et tout fermé : son terminal est arrêté pour libérer le CPU. Après le retrait (vérifié toutes les 20 min, un terminal à la fois, ou tout de suite avec « ✅ J'ai retiré »), il est relancé et reprend seul. |
 | 🟧 **Terminal garé si capital insuffisant** | Après une perte, solde sous le minimum (200) et tout fermé : le terminal est arrêté pour libérer le CPU (affiché en orange). Il est revérifié toutes les 30 min et repart seul dès que le solde atteint le minimum (après un dépôt). |
+| 🌙 **Mode week-end** | Du samedi 02:00 au dimanche 20:00 (marché fermé), tous les terminaux sont fermés pour libérer le serveur ; le tableau de bord garde le dernier état de chaque compte (🌙) et affiche le mode. Relance automatique 2 par 2 le dimanche à 20:00, ou plus tôt avec « ☀️ Finir le week-end maintenant ». |
+| 📈 **Courbes de solde** | Tous les comptes ou un seul, sur 48 h, 7 j, 30 j, 60 j ou 90 j. |
 | 🔄 **Preset toujours à jour** | Un robot arrêté ou garé quand le preset actif change reçoit automatiquement le nouveau preset dès qu'il redémarre. |
 | 🪶 **Terminaux légers** | Aucun affichage sur les graphiques MT5 (masqués) : tout se lit et se règle dans Telegram. |
 | 💾 **Presets** | Réglages nommés (ex. « Martin ») appliqués à un ou plusieurs comptes, importés / exportés par fichier. |

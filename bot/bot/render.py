@@ -45,7 +45,7 @@ def welcome_empty() -> str:
 
 
 SEP = "━━━━━━━━━━━━━━━━━━"
-ICON_ORDER = (("🟢", "actif"), ("🟠", "alerte"), ("🔴", "arrêté"), ("⚙️", "maint."), ("🔒", "clôture"), ("⚪", "à l'arrêt"), ("🅿️", "garé au seuil d'arrêt"), ("🟧", "garé, capital insuffisant"))
+ICON_ORDER = (("🟢", "actif"), ("🟠", "alerte"), ("🔴", "arrêté"), ("⚙️", "maint."), ("🔒", "clôture"), ("⚪", "à l'arrêt"), ("🅿️", "garé au seuil d'arrêt"), ("🟧", "garé, capital insuffisant"), ("🌙", "week-end"))
 
 
 PARKED = ("PARK", "PARKLOW")
@@ -310,7 +310,7 @@ def home_group(v: AccountView) -> str:
     if v.health.icon in ("🟠", "🔴"):
         return "alert"
     st = v.st
-    if st is None or v.health.icon != "🟢":
+    if st is None or (v.health.icon != "🟢" and code != "WEEKEND"):   # Bot 4.21.0 : 🌙 rangé selon son dernier état
         return "off"
     if st.etat == "ARRET_500":
         return "due"
@@ -432,13 +432,26 @@ def mode_line(views: list[AccountView], now: float) -> str:
 
 def home_text(views: list[AccountView], t: Totals, vps: dict[str, float], cur: str, bot_v: str, ea_v: str,
               update_pending: bool, data_age_s: float | None, now: float, max_lines: int = 40,   # Bot 3.4.0 : tous les comptes (40 tient dans un message)
-              extra_alerts: list[str] | None = None) -> str:
-    """Accueil compact : état du trading, argent, alertes, puis une ligne par compte (objectif 🎯 ou vers 500)."""
+              extra_alerts: list[str] | None = None, weekend: str = "") -> str:
+    """Accueil compact : état du trading, argent, alertes, puis une ligne par compte (objectif 🎯 ou vers 500).
+    Bot 4.21.0 : `weekend` (bandeau) → terminaux fermés : l'état affiché est le dernier connu (heure de ces statuts)."""
     c = "" if t.currency_mixed else cur
     live = [v for v in views if not is_parked(v)]            # Bot 4.17.1 : comptes garés hors état du trading / objectif
-    tb = trading_block(live, now)
-    lines = [f"📊 <b>ScalpX</b> {time.strftime('%H:%M', time.localtime(now))} · {tb[0]}"]
-    ml = mode_line(live, now)
+    clock = now                                              # Bot 4.21.0 : week-end → données « fraîches » à leur heure
+    if weekend:
+        wk_ts = [v.st.ts for v in live if v.st is not None and getattr(v.health, "code", "") == "WEEKEND" and v.st.ts]
+        if wk_ts:
+            clock = max(wk_ts) + 1
+    tb = trading_block(live, clock)
+    if weekend:
+        lines = [f"📊 <b>ScalpX</b> {time.strftime('%H:%M', time.localtime(now))} · 🌙 <b>Mode week-end</b>", weekend]
+        if clock != now:
+            from core.weekend import DAYS
+            lt = time.localtime(clock)
+            lines.append(f"<i>Dernier état des comptes : {DAYS[lt.tm_wday]} {time.strftime('%d/%m %H:%M', lt)}</i>")
+    else:
+        lines = [f"📊 <b>ScalpX</b> {time.strftime('%H:%M', time.localtime(now))} · {tb[0]}"]
+    ml = mode_line(live, clock)
     if ml:
         lines.append(ml)
     lines.append(SEP)
@@ -468,12 +481,12 @@ def home_text(views: list[AccountView], t: Totals, vps: dict[str, float], cur: s
     old = sum(1 for v in views if v.outdated)
     if old:                                  # nouvel EA compilé dans BASE, pas encore déployé partout (rappel permanent)
         lines.append(f"🔔 EA {esc(ea_v or '?')} à déployer sur {old} compte(s) : ⚡ Actions → 🚀 Déployer l'EA")
-    if data_age_s is not None and data_age_s > 45:
+    if data_age_s is not None and data_age_s > 45 and not weekend:
         lines.append(f"⚠️ données vieilles de {ago(data_age_s)}")
     lines.append(SEP)
-    ref = trading_ref(live, now) or trading_ref(views, now)
+    ref = trading_ref(live, clock) or trading_ref(views, clock)
     if any(v.st is not None and v.st.objectif_actif for v in live):
-        lines.append(goal_line(live, ref, now))
+        lines.append(goal_line(live, ref, clock))
     else:
         lim = f"{ref.seuil_arret:.0f}" if ref is not None and ref.seuil_arret > 0 else "500"
         nxt = next_launch(ref)

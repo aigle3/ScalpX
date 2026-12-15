@@ -262,6 +262,15 @@ class Router:
         elif sub == "chart":
             await self._chart_picker(None)                      # Bot 4.20.0 : choix de la période
             return ""
+        elif sub == "wkend":                                    # Bot 4.21.0 : ☀️ fin anticipée du week-end
+            from core import weekend as wk
+            if not wk.active(self.ctx.db):
+                self.dash.flash("Le mode week-end n'est pas actif.")
+            else:
+                n = len(wk.ids(self.ctx.db))
+                return await self._ask(f"☀️ <b>Finir le week-end maintenant ?</b>\n{n} terminal(aux) relancé(s) 2 par 2. "
+                                       f"Le mode week-end ne se réenclenche pas avant le prochain {wk.start_label(self.ctx.cfg)}.",
+                                       lambda: self.weekend_exit(manual=True), ("dash",), "☀️ Relancer")
         elif sub == "sys":
             self.dash.goto("sys")
         elif sub == "bulk":                                     # Bot 3.20.0 : 📄 plusieurs comptes depuis un fichier
@@ -2407,6 +2416,65 @@ class Router:
         await self.dash.refresh(force=True)
         if r.message:
             await self.sender.send(self.chat_id, f"<b>{esc(inst.label)} · {cmd}</b>\n{esc(r.message)[:3800]}", None, True)
+
+    # ------------------------------------------------------------------ 🌙 mode week-end (Bot 4.21.0)
+    async def weekend_tick(self, now: float | None = None) -> None:
+        """Toutes les 30 s : entre dans le mode week-end le samedi 02:00, en sort le dimanche 20:00 (même après un
+        redémarrage du bot ou du VPS : l'état est en base)."""
+        from core import weekend as wk
+        if getattr(self, "_wk_busy", False):
+            return
+        now = now if now is not None else time.time()
+        cfg, db = self.ctx.cfg, self.ctx.db
+        on = wk.active(db)
+        want = bool(cfg.weekend.enabled) and wk.in_window(cfg, now)
+        if want and now < float(db.meta_get("weekend_skip") or 0):
+            want = False                                    # sortie manuelle : pas de réenclenchement ce week-end
+        self._wk_busy = True
+        try:
+            if want and not on:
+                if getattr(self.ctx.deploy, "running", False):
+                    return                                  # déploiement de l'EA en cours : on attend qu'il finisse
+                await self.weekend_enter(now)
+            elif on and not want:
+                await self.weekend_exit()
+            elif on:                                        # terminal resté ouvert (clôture à 500 en cours) : nouvel essai
+                left = [i for i in db.list() if i.id in wk.ids(db) and i.desired_state != DEMARRE and self.ctx.mgr.is_running(i)]
+                if left:
+                    await self._terminals(left, "stop", "🌙 Mode week-end : fermeture")
+        finally:
+            self._wk_busy = False
+
+    async def weekend_enter(self, now: float | None = None) -> None:
+        from core import weekend as wk
+        cfg, db = self.ctx.cfg, self.ctx.db
+        targets = [i for i in db.list(states=(DEMARRE,)) if self.ctx.mgr.is_running(i)]
+        wk.set_ids(db, [i.id for i in targets])
+        db.meta_set("weekend", "1")                         # d'abord : la surveillance ne relance plus rien
+        await self.sender.send(self.chat_id, f"🌙 <b>Mode week-end</b> : marché fermé, {len(targets)} terminal(aux) fermé(s) pour "
+                                             f"libérer le serveur. Le tableau de bord garde le dernier état des comptes. "
+                                             f"Relance automatique {wk.end_label(cfg)}.\n<i>Les positions éventuelles restent "
+                                             f"ouvertes chez le courtier.</i>", [[("✖ Fermer", "d:close")]], True)
+        if targets:
+            await self._terminals(targets, "stop", "🌙 Mode week-end : fermeture")
+        await self.dash.refresh(force=True)
+
+    async def weekend_exit(self, manual: bool = False) -> None:
+        from core import weekend as wk
+        from storage.db import ARRETE
+        cfg, db = self.ctx.cfg, self.ctx.db
+        keep = wk.ids(db)
+        if manual and wk.in_window(cfg):
+            db.meta_set("weekend_skip", str(int(wk.end_ts(cfg))))
+        # comptes arrêtés par le week-end et pas touchés depuis (un arrêt / lancement manuel est respecté)
+        targets = [i for i in db.list() if i.id in keep and i.desired_state == ARRETE and not self.ctx.mgr.is_running(i)]
+        db.meta_set("weekend", "")
+        wk.set_ids(db, [])
+        await self.sender.send(self.chat_id, f"☀️ <b>Fin du mode week-end</b> : relance de {len(targets)} terminal(aux), 2 par 2.",
+                               [[("✖ Fermer", "d:close")]], False)
+        if targets:
+            await self._terminals(targets, "start", "☀️ Fin du week-end : relance")
+        await self.dash.refresh(force=True)
 
     # Bot 4.20.0 : courbes de solde sur 48 h, 7 j, 30 j, 60 j ou 90 j (message à part, gardé ouvert pour changer de période)
     async def _chart_picker(self, inst) -> None:

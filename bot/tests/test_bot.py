@@ -2161,3 +2161,76 @@ async def test_courbes_de_solde_choix_de_la_periode(svc):
     rows = [{"ts": i} for i in range(10000)]
     t = thin(rows, 1500)
     assert len(t) <= 1501 and t[0] is rows[0] and t[-1] is rows[-1]
+
+
+# ------------------------------------------------------------------ 🌙 mode week-end (Bot 4.21.0)
+def _paris(s: str) -> float:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.strptime(s, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo("Europe/Paris")).timestamp()
+
+
+def test_weekend_fenetre_samedi_2h_dimanche_20h(svc):
+    from core import weekend as wk
+    cfg = svc[0].cfg
+    assert not wk.in_window(cfg, _paris("2026-12-18 23:59"))           # vendredi soir
+    assert not wk.in_window(cfg, _paris("2026-12-19 01:59"))
+    assert wk.in_window(cfg, _paris("2026-12-19 02:00"))               # samedi 02:00
+    assert wk.in_window(cfg, _paris("2026-12-20 19:59"))
+    assert not wk.in_window(cfg, _paris("2026-12-20 20:00"))           # dimanche 20:00
+    assert not wk.in_window(cfg, _paris("2026-12-21 10:00"))
+    assert wk.end_ts(cfg, _paris("2026-12-19 10:00")) == _paris("2026-12-20 20:00")
+    assert wk.end_label(cfg) == "dimanche 20:00" and wk.start_label(cfg) == "samedi 02:00"
+
+
+@pytest.mark.asyncio
+async def test_weekend_ferme_garde_l_etat_et_relance(svc):
+    from core import weekend as wk
+    from storage.db import ARRETE
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    st = ctx_stack(svc)
+    a = seed(st, 81, "Demo-Server 1")
+    b = seed(st, 82, "Demo-Server 1")
+    c = seed(st, 83, "Demo-Server 1", running=False, state=ARRETE)          # arrêté avant le week-end : reste arrêté
+    t_last = int(time.time()) - 3600
+    for i, s in ((a, 321.5), (b, 250.0), (c, 210.0)):
+        write_statut(ctx, i.id, solde=s, equity=s, ts=t_last)
+    ctx.cfg.timing.wait_online_limit_s = 1
+    await router.weekend_tick(_paris("2026-12-18 22:00"))                  # vendredi : rien
+    assert not wk.active(ctx.db) and ctx.mgr.is_running(a)
+    await router.weekend_tick(_paris("2026-12-19 02:00"))                  # samedi 02:00 : tout est fermé
+    assert wk.active(ctx.db) and wk.ids(ctx.db) == {a.id, b.id}
+    assert not ctx.mgr.is_running(a) and not ctx.mgr.is_running(b)
+    assert any("Mode week-end" in m[1] for m in sender.sent)
+    v = {x.inst.id: x for x in ctx.views()}
+    assert v[a.id].health.icon == "🌙" and not v[a.id].health.alert and v[a.id].st.solde == 321.5
+    assert v[c.id].health.icon == "⚪"
+    await ctx.watchdog.tick()                                              # la surveillance ne relance rien
+    assert not ctx.mgr.is_running(a)
+    dash.goto("dash")
+    text, kb = dash.render()
+    assert "Mode week-end" in text and "dimanche 20:00</b>" in text and "321.50" in text and "aucune donnée" not in text
+    assert ("☀️ Finir le week-end maintenant", "d:wkend") in kb[0]
+    await router.weekend_tick(_paris("2026-12-20 20:00"))                  # dimanche 20:00 : relance
+    assert not wk.active(ctx.db) and ctx.mgr.is_running(a) and ctx.mgr.is_running(b) and not ctx.mgr.is_running(c)
+    assert ctx.db.get(a.id).desired_state == DEMARRE
+    assert "Mode week-end" not in dash.render()[0]
+
+
+@pytest.mark.asyncio
+async def test_weekend_fin_anticipee_sans_reenclenchement(svc):
+    from core import weekend as wk
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    a = seed(ctx_stack(svc), 84, "Demo-Server 1")
+    ctx.cfg.timing.wait_online_limit_s = 1
+    now = time.time()
+    await router.weekend_enter(now)
+    assert wk.active(ctx.db) and not ctx.mgr.is_running(a)
+    await router.weekend_exit(manual=True)
+    assert not wk.active(ctx.db) and ctx.mgr.is_running(a)
+    if wk.in_window(ctx.cfg, now):                                         # pendant le week-end : pas de réenclenchement
+        await router.weekend_tick(now)
+        assert not wk.active(ctx.db)
+    ctx.cfg.weekend.enabled = False                                        # mode coupé : jamais d'entrée
+    await router.weekend_tick(_paris("2026-12-19 10:00"))
+    assert not wk.active(ctx.db)

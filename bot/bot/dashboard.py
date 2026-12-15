@@ -242,6 +242,7 @@ class Dashboard:
         return self._dg_cache[1]
 
     def _render_home(self, now: float) -> tuple[str, Keyboard]:
+        from core import weekend as wk
         from core.version import bot_version
         from mt5 import base as basemod
         views = self.ctx.views()
@@ -257,12 +258,15 @@ class Dashboard:
         ages = [v.st.age_s(now) for v in views if v.st]
         text = render.home_text(views, t, vps, cur, bot_version(), basemod.read_version(self.ctx.cfg.paths.base),
                                 pending, min(ages) if ages else None, now,
-                                extra_alerts=[a for a in [pui.alert_line(self.preset_check)] if a])
+                                extra_alerts=[a for a in [pui.alert_line(self.preset_check)] if a],
+                                weekend=wk.banner(self.ctx.cfg) if wk.active(self.ctx.db) else "")
         act_btn = ("⚡ Actions" + (" 🔔" if any(v.outdated for v in views) else ""), "d:act")
         ndue = len(render.due_withdrawals(views))
         kb = [[("🧭 Filtres et positions", "d:flt"), ("💸 Retraits" + (f" 🔔 {ndue}" if ndue else ""), "d:wdr")],
               [("👥 Comptes", "d:lst"), act_btn],
               [("📈 Rapports", "d:rpt"), sys_btn]]
+        if wk.active(self.ctx.db):                       # Bot 4.21.0 : sortie anticipée du week-end
+            kb.insert(0, [("☀️ Finir le week-end maintenant", "d:wkend")])
         return self._with_flash(text), kb
 
     # ---- 👥 comptes : liste détaillée, filtre et tri (un bouton chacun, qui fait défiler les choix)

@@ -19,7 +19,7 @@ class Health:
 
     @property
     def alert(self) -> bool:
-        return self.code not in ("OK", "MAINT", "CLOTURE500", "ARRETE", "CREATION", "ARCHIVE", "PARK", "PARKLOW")   # PARK : Bot 4.15.0 ; PARKLOW : 4.17.0
+        return self.code not in ("OK", "MAINT", "CLOTURE500", "ARRETE", "CREATION", "ARCHIVE", "PARK", "PARKLOW", "WEEKEND")   # PARK : Bot 4.15.0 ; PARKLOW : 4.17.0 ; WEEKEND : 4.21.0
 
 
 def low_capital(st: Statut) -> bool:

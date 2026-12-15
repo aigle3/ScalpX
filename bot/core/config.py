@@ -97,6 +97,17 @@ class Reports(BaseModel):
     withdraw_reminder_hour: int = 10       # rappel quotidien des comptes à 500 qui attendent un retrait (-1 = jamais)
 
 
+class Weekend(BaseModel):
+    """Bot 4.21.0 : mode week-end (heure du fuseau reports.timezone ; jours 0 = lundi … 6 = dimanche)."""
+    enabled: bool = True
+    start_day: int = 5                     # samedi
+    start_hour: int = 2
+    start_min: int = 0
+    end_day: int = 6                       # dimanche
+    end_hour: int = 20
+    end_min: int = 0
+
+
 class Runtime(BaseModel):
     lock_port: int = 47653                 # verrou d'instance unique (127.0.0.1)
     log_level: str = "INFO"
@@ -154,6 +165,7 @@ class Config(BaseModel):
     alerts: Alerts = Alerts()
     dashboard: Dashboard = Dashboard()
     reports: Reports = Reports()
+    weekend: Weekend = Weekend()
     runtime: Runtime = Runtime()
     update: Update = Update()
     backup: Backup = Backup()

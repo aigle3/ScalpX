@@ -152,6 +152,8 @@ class Watchdog:
         """Au démarrage du bot : relance ÉCHELONNÉE des seules instances DEMARRE
         (et MAINTENANCE d'un déploiement interrompu : elles tradaient avant le redémarrage)."""
         launched: list[str] = []
+        if self.db.meta_get("weekend") == "1":           # Bot 4.21.0 : 🌙 week-end en cours : relance à la fin du week-end
+            return launched
         for inst in self.db.list(states=(DEMARRE, MAINTENANCE)):
             if not self.mgr.folder_ok(inst):
                 await self.alert(inst.id, "DOSSIER", f"📁 Dossier introuvable pour {inst.label} ({inst.id}) : non recréé automatiquement.", 2)
@@ -292,6 +294,8 @@ class Watchdog:
     async def tick(self) -> None:
         """Un passage : processus disparus, dossiers manquants, terminaux muets, anomalies."""
         now = time.time()
+        if self.db.meta_get("weekend") == "1":           # Bot 4.21.0 : 🌙 week-end : rien n'est relancé ni surveillé
+            return
         try:
             await self.park_tick(now)                    # Bot 4.15.0
         except Exception:
