@@ -2132,3 +2132,32 @@ async def test_preset_reapplique_aux_robots_arretes_a_leur_demarrage(svc):
         assert await router.align_stale([a, b]) == []                    # déjà fait : plus rien
     finally:
         await ea.stop()
+
+
+# ------------------------------------------------------------------ courbes de solde (Bot 4.20.0)
+@pytest.mark.asyncio
+async def test_courbes_de_solde_choix_de_la_periode(svc):
+    from bot.charts import PERIODS, thin
+    from bot.ui import short
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    a = seed(ctx_stack(svc), 5, "Demo-Server 1", running=False)
+    write_statut(ctx, a.id)
+    now = int(time.time())
+    for i, age in enumerate((80 * 86400, 40 * 86400, 10 * 86400, 3 * 86400, 3600, 60)):
+        ctx.db.add_balance(a.id, 200 + i * 10, 200 + i * 10, 0, 0, "ACTIF", ts=now - age)
+    assert list(PERIODS) == ["2", "7", "30", "60", "90"]
+    await router._on_callback("d:chart")                     # tous les comptes : sélecteur de période
+    kb = sender.sent[-1][2]
+    assert [b[1] for b in kb[0]] == [f"cv:{k}:all" for k in PERIODS] and [b[0] for b in kb[0]] == ["48 h", "7 j", "30 j", "60 j", "90 j"]
+    await router._on_callback(f"a:{short(a.id)}:chart")      # un compte
+    assert sender.sent[-1][2][0][-1][1] == f"cv:90:{short(a.id)}"
+    for data in ("cv:90:all", f"cv:2:{short(a.id)}"):
+        await router._on_callback(data)
+        await asyncio.gather(*list(router._tasks))
+    assert len(sender.photos) == 2 and "90 j" in sender.photos[0][1] and "48 h" in sender.photos[1][1]
+    assert await router._on_callback("cv:5:all") == "Période inconnue"
+    await router._on_callback("cv:close", 777)
+    assert 777 in sender.deleted
+    rows = [{"ts": i} for i in range(10000)]
+    t = thin(rows, 1500)
+    assert len(t) <= 1501 and t[0] is rows[0] and t[-1] is rows[-1]

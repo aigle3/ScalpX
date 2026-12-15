@@ -16,7 +16,7 @@ from mt5.deploy import plan_deploy
 from storage.db import DEMARRE
 from . import actions as act
 from . import render
-from .charts import balance_chart, total_chart
+from .charts import PERIODS, balance_chart, total_chart
 from .dashboard import Dashboard
 from .notify import Notifier
 from .render import esc
@@ -164,6 +164,8 @@ class Router:
                 return ""
             if head == "a":
                 return await self._acc_cb(parts)
+            if head == "cv":
+                return await self._chart_cb(parts, message_id)
             if head == "c":
                 return await self._cmd_cb(parts)
             if head in ("ok", "no"):
@@ -258,7 +260,7 @@ class Router:
             i = SORTS.index(self.dash.sort) if self.dash.sort in SORTS else 0
             self.dash.set_sort(SORTS[(i + 1) % len(SORTS)])
         elif sub == "chart":
-            await self.cmd_courbe()
+            await self._chart_picker(None)                      # Bot 4.20.0 : choix de la période
             return ""
         elif sub == "sys":
             self.dash.goto("sys")
@@ -666,8 +668,8 @@ class Router:
             dash.flash("⏳ Redémarrage…")
             self._bg(self._long(inst, act.action_restart(ctx, inst)))
         elif verb == "chart":
-            self._bg(self._send_chart(inst))
-            dash.flash("⏳ Graphique en préparation…")
+            await self._chart_picker(inst)                      # Bot 4.20.0 : choix de la période
+            return ""
         elif verb == "stop":
             return await self._ask(f"🛑 <b>Arrêter {esc(inst.label)} ?</b>\nFermeture propre du terminal ; les positions restent ouvertes chez le broker.\n"
                                    "Si une clôture à 500 est en cours, l'arrêt attend sa fin.",
@@ -2406,20 +2408,50 @@ class Router:
         if r.message:
             await self.sender.send(self.chat_id, f"<b>{esc(inst.label)} · {cmd}</b>\n{esc(r.message)[:3800]}", None, True)
 
-    async def _send_chart(self, inst) -> None:
-        rows = self.ctx.db.balances(inst.id, int(time.time()) - 7 * 86400)
+    # Bot 4.20.0 : courbes de solde sur 48 h, 7 j, 30 j, 60 j ou 90 j (message à part, gardé ouvert pour changer de période)
+    async def _chart_picker(self, inst) -> None:
+        code = short(inst.id) if inst else "all"
+        title = f"📈 <b>{esc(inst.label)}</b> — solde / equity" if inst else "📈 <b>Courbe des soldes</b> — tous les comptes"
+        row = [(lbl, f"cv:{k}:{code}") for k, (_, lbl) in PERIODS.items()]
+        await self.sender.send(self.chat_id, f"{title}\nChoisis la période :", [row, [("✖ Fermer", "cv:close")]], True)
+
+    async def _chart_cb(self, p: list[str], message_id: int = 0) -> str:
+        if len(p) < 3:
+            if message_id:
+                await self.sender.delete(self.chat_id, message_id)
+            return ""
+        if p[1] not in PERIODS:
+            return "Période inconnue"
+        if p[2] == "all":
+            self._bg(self.cmd_courbe(p[1]))
+        else:
+            inst = resolve(self.ctx.db, p[2])
+            if inst is None:
+                return "Compte introuvable"
+            self._bg(self._send_chart(inst, p[1]))
+        return f"⏳ Courbe {PERIODS[p[1]][1]} en préparation…"
+
+    async def _send_chart(self, inst, period: str = "7") -> None:
+        days, lbl = PERIODS.get(period, PERIODS["7"])
+        rows = self.ctx.db.balances(inst.id, int(time.time()) - days * 86400)
         v = self.ctx.view_of(inst.id)
         s_a = v.st.seuil_arret if v and v.st else 500.0
         s_r = v.st.seuil_reprise if v and v.st else 125.0
-        png = balance_chart(rows, f"{inst.label} — solde / equity (7 j)", s_a, s_r)
+        png = await asyncio.to_thread(balance_chart, rows, f"{inst.label} — solde / equity ({lbl})", s_a, s_r)
         if png is None:
-            self.dash.flash("📈 Pas encore assez de points d'historique.")
+            await self.sender.send(self.chat_id, "📈 Pas encore assez de points d'historique.", [[("✖ Fermer", "d:close")]], True)
         else:
-            await self.sender.photo(self.chat_id, png, f"{inst.label} — 7 derniers jours", True)
-            self.dash.flash("📈 Graphique envoyé.")
-        await self.dash.refresh(force=True)
+            await self.sender.photo(self.chat_id, png, f"{inst.label} — {lbl}", True)
 
-    # ------------------------------------------------------------------ actions du tableau de bord
+    async def cmd_courbe(self, period: str = "7") -> None:
+        days, lbl = PERIODS.get(period, PERIODS["7"])
+        series = {v.inst.label: self.ctx.db.balances(v.inst.id, int(time.time()) - days * 86400) for v in self.ctx.views()}
+        png = await asyncio.to_thread(total_chart, series, f"Soldes — {lbl}")
+        if png:
+            await self.sender.photo(self.chat_id, png, f"Historique des soldes — {lbl}", True)
+        else:
+            await self.sender.send(self.chat_id, "📈 Pas encore assez d'historique pour la courbe.", [[("✖ Fermer", "d:close")]], True)
+
     async def cmd_start(self) -> None:
         """Tout message reçu (bouton « 📊 Tableau de bord », texte libre) : le tableau de bord revient en bas de la conversation.
         Bot 4.9.1 : déjà en bas (le message reçu vient d'être effacé) → simplement remis à l'accueil SUR PLACE, sans nouveau
@@ -2435,15 +2467,6 @@ class Router:
     async def cmd_rapport(self) -> None:
         text = build_report(self.ctx, time.time() - 86400)
         await self.sender.send(self.chat_id, text, [[("✖ Fermer", "d:close")]], True)
-
-    async def cmd_courbe(self) -> None:
-        series = {v.inst.label: self.ctx.db.balances(v.inst.id, int(time.time()) - 7 * 86400) for v in self.ctx.views()}
-        png = total_chart(series, "Soldes — 7 derniers jours")
-        if png:
-            await self.sender.photo(self.chat_id, png, "Historique des soldes", True)
-        else:
-            self.dash.flash("📈 Pas encore assez d'historique pour la courbe.")
-            await self.dash.refresh(force=True)
 
     async def cmd_export(self, table: str) -> None:
         try:

@@ -40,7 +40,7 @@ INPUT_SCREENS = ("btw", "bkp", "key", "opt")                 # Bot 4.8.7 : écra
 
 # --------------------------------------------------------------------------- Sender Telegram
 # Préfixes des boutons traités par le routeur (Router.on_callback) : tout nouveau préfixe DOIT être ajouté ici.
-CB_HEADS = ("d", "a", "c", "ok", "no", "dep", "x", "p", "upd", "e", "g", "z", "s")
+CB_HEADS = ("d", "a", "c", "ok", "no", "dep", "x", "p", "upd", "e", "g", "z", "s", "cv")
 CB_PATTERN = r"^(" + "|".join(CB_HEADS) + r")(:|$)"
 
 

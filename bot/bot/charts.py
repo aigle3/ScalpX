@@ -12,6 +12,27 @@ import matplotlib.dates as mdates          # noqa: E402
 import matplotlib.pyplot as plt            # noqa: E402
 
 
+# Bot 4.20.0 : périodes proposées pour les courbes de solde (code du bouton → (jours, libellé))
+PERIODS: dict[str, tuple[int, str]] = {"2": (2, "48 h"), "7": (7, "7 j"), "30": (30, "30 j"), "60": (60, "60 j"), "90": (90, "90 j")}
+MAX_POINTS = 1500          # 1 point/min/compte : au-delà, on garde un point sur N (dernier point toujours conservé)
+
+
+def thin(rows: Sequence, n: int = MAX_POINTS) -> list:
+    """Allège une série trop dense pour le tracé (90 j ≈ 130 000 points par compte)."""
+    rows = list(rows)
+    if len(rows) <= n:
+        return rows
+    step = -(-len(rows) // n)
+    out = rows[::step]
+    if out[-1] is not rows[-1]:
+        out.append(rows[-1])
+    return out
+
+
+def _datefmt(ax, span_s: float) -> None:
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %H:%M" if span_s <= 3 * 86400 else "%d/%m"))
+
+
 def _style(ax, title: str) -> None:
     ax.set_title(title, color="#e2e8f0", fontsize=11)
     ax.set_facecolor("#0e1422")
@@ -26,6 +47,7 @@ def balance_chart(rows: Sequence, title: str, seuil_arret: float = 500.0, seuil_
     """Solde / equity d'un compte avec les seuils 125 et 500. None si pas assez de points."""
     if len(rows) < 2:
         return None
+    rows = thin(rows)
     ts = [datetime.fromtimestamp(r["ts"]) for r in rows]
     fig, ax = plt.subplots(figsize=(8, 4), dpi=110)
     fig.patch.set_facecolor("#0e1422")
@@ -34,6 +56,7 @@ def balance_chart(rows: Sequence, title: str, seuil_arret: float = 500.0, seuil_
     ax.axhline(seuil_arret, color="#ffa726", linestyle="--", linewidth=1, label=f"Arrêt {seuil_arret:.0f}")
     ax.axhline(seuil_reprise, color="#ef5350", linestyle=":", linewidth=1, label=f"Reprise {seuil_reprise:.0f}")
     _style(ax, title)
+    _datefmt(ax, rows[-1]["ts"] - rows[0]["ts"])
     ax.legend(facecolor="#0e1422", edgecolor="#2a3650", labelcolor="#e2e8f0", fontsize=8)
     fig.autofmt_xdate()
     return _png(fig)
@@ -45,10 +68,15 @@ def total_chart(series: dict[str, Sequence], title: str) -> bytes | None:
         return None
     fig, ax = plt.subplots(figsize=(8, 4), dpi=110)
     fig.patch.set_facecolor("#0e1422")
+    t0, t1 = None, None
     for name, rows in series.items():
         if len(rows) >= 2:
+            rows = thin(rows)
+            t0 = rows[0]["ts"] if t0 is None else min(t0, rows[0]["ts"])
+            t1 = rows[-1]["ts"] if t1 is None else max(t1, rows[-1]["ts"])
             ax.plot([datetime.fromtimestamp(r["ts"]) for r in rows], [r["balance"] for r in rows], linewidth=1.3, label=name)
     _style(ax, title)
+    _datefmt(ax, (t1 or 0) - (t0 or 0))
     ax.legend(facecolor="#0e1422", edgecolor="#2a3650", labelcolor="#e2e8f0", fontsize=7, ncol=2)
     fig.autofmt_xdate()
     return _png(fig)
