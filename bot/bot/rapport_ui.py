@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from datetime import datetime
 
@@ -61,7 +62,7 @@ def borner(since: int, now: float) -> tuple[int, bool]:
 async def picker(router) -> None:
     rows = [[(lbl, f"pdf:{k}") for k, lbl in CHOIX],
             [("🗓 Ce mois-ci", "pdf:m"), ("🗓 Cette année", "pdf:y"), ("♾ Tout", "pdf:all")],
-            [("📅 Autre date…", "pdf:date")],
+            [("📅 Autre date…", "pdf:date"), ("👛 Ma poche et wallet", "pdf:poche")],
             [("✖ Fermer", "pdf:close")]]
     await router.sender.send(router.chat_id,
                              "📄 <b>Rapport PDF</b> — tous les comptes, de la date choisie jusqu'à maintenant.\n"
@@ -72,14 +73,16 @@ async def on_cb(router, p: list[str], message_id: int = 0) -> str:
     sub = p[1] if len(p) > 1 else "close"
     now = time.time()
     if sub == "close":
-        router.awaiting_pdf = False
+        router.awaiting_pdf = ""
         if message_id:
             await router.sender.delete(router.chat_id, message_id)
         return ""
     if sub == "date":
-        router.awaiting_pdf = True
+        router.awaiting_pdf = "date"
         await router.sender.send(router.chat_id, "📅 Envoie la <b>date de début</b> : JJ/MM/AAAA (ou JJ/MM).", None, True)
         return ""
+    if sub in ("poche", "pdep", "pret", "pwal", "pund"):
+        return await poche_cb(router, sub)
     if sub in ("m", "y"):
         since = debut_du_mois(now, _tz(router), annee=sub == "y")
     elif sub == "all":
@@ -92,11 +95,14 @@ async def on_cb(router, p: list[str], message_id: int = 0) -> str:
     return "⏳ Rapport PDF en préparation…"
 
 
-async def on_text(router, text: str) -> None:
+async def on_text(router, text: str, mode: str = "date") -> None:
     now = time.time()
+    if mode in ("dep", "ret", "wal"):
+        await poche_text(router, text, mode)
+        return
     since = parse_debut(text, now, _tz(router))
     if since is None:
-        router.awaiting_pdf = True
+        router.awaiting_pdf = "date"
         await router.sender.send(router.chat_id, "❌ Date non reconnue (ou à venir) : JJ/MM/AAAA, ex. 01/11/2026.", None, True)
         return
     await envoyer(router, since)
@@ -144,3 +150,79 @@ async def _envoyer(router, since: int) -> None:
     await router.sender.document(router.chat_id, pdf, name,
                                  f"📄 Rapport consolidé · {d0:%d/%m/%Y} → {d1:%d/%m/%Y}")
 
+
+
+# ------------------------------------------------------------------ 👛 ta poche et le wallet du courtier (Bot 4.25.0)
+def _esc(s: str) -> str:
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def poche_texte(router) -> str:
+    from core import poche
+    d = poche.lire(router.ctx.db)
+    b = poche.bilan(d, time.time())
+    tz = _tz(router)
+    lignes = ["👛 <b>Ta poche et le wallet</b>",
+              "Ce qui sort vraiment de ta poche (carte, virement) ou revient sur ta banque. Les dépôts et retraits des "
+              "comptes MT5 passent par le wallet du courtier : ce n'est que de l'argent qui circule.", ""]
+    for m in d["mouvements"][-12:]:
+        when = datetime.fromtimestamp(m["ts"], tz).strftime("%d/%m/%Y %H:%M")
+        lignes.append(f"{'➕' if m['montant'] > 0 else '➖'} {when} : {abs(m['montant']):.2f}")
+    if len(d["mouvements"]) > 12:
+        lignes.append(f"… {len(d['mouvements']) - 12} plus ancien(s)")
+    if not d["mouvements"]:
+        lignes.append("Aucun mouvement saisi.")
+    lignes += ["", f"Mis de ta poche : <b>{b['depots']:.2f}</b> · retiré vers ta banque : <b>{b['retraits']:.2f}</b>",
+               "Wallet : " + (f"<b>{b['wallet']:.2f}</b> (au {datetime.fromtimestamp(b['wallet_ts'], tz):%d/%m %H:%M})"
+                              if b["wallet_ts"] else "non renseigné")]
+    return "\n".join(lignes)
+
+
+def _poche_kb():
+    return [[("➕ Dépôt de ma poche", "pdf:pdep"), ("➖ Retrait vers ma banque", "pdf:pret")],
+            [("👛 Solde du wallet", "pdf:pwal"), ("↩️ Annuler la dernière saisie", "pdf:pund")],
+            [("✖ Fermer", "pdf:close")]]
+
+
+async def poche_cb(router, sub: str) -> str:
+    from core import poche
+    if sub == "pund":
+        what = poche.annuler(router.ctx.db)
+        await router.sender.send(router.chat_id, (f"↩️ Annulé : {what}.\n\n" if what else "Rien à annuler.\n\n")
+                                 + poche_texte(router), _poche_kb(), True)
+        return ""
+    if sub == "poche":
+        await router.sender.send(router.chat_id, poche_texte(router), _poche_kb(), True)
+        return ""
+    router.awaiting_pdf = {"pdep": "dep", "pret": "ret", "pwal": "wal"}[sub]
+    if sub == "pwal":
+        ask = "👛 Envoie le <b>solde actuel du wallet</b> du courtier, ex. <code>41.70</code>."
+    else:
+        quoi = "dépôts faits depuis ta poche (carte, virement)" if sub == "pdep" else "retraits arrivés sur ta banque"
+        ask = (f"Envoie les <b>{quoi}</b>, une ligne par mouvement : date, heure (facultative) et montant.\n"
+               "<code>29/10/2026 00:11 10\n12/11/2026 01:31 10</code>")
+    await router.sender.send(router.chat_id, ask, None, True)
+    return ""
+
+
+async def poche_text(router, text: str, mode: str) -> None:
+    from core import poche
+    now = time.time()
+    try:
+        if mode == "wal":
+            v = float(re.sub(r"[^\d.,-]", "", text).replace(",", ".") or "x")
+            if v < 0:
+                raise ValueError(text.strip())
+            poche.regler_wallet(router.ctx.db, v, now)
+            msg = f"✅ Wallet : {v:.2f}."
+        else:
+            lignes = poche.parse_lignes(text, now, _tz(router))
+            n = poche.ajouter(router.ctx.db, lignes, 1 if mode == "dep" else -1)
+            msg = f"✅ {n} {'dépôt(s)' if mode == 'dep' else 'retrait(s)'} ajouté(s)" + (
+                f" ({len(lignes) - n} déjà connu(s))" if n < len(lignes) else "") + "."
+    except ValueError as exc:
+        router.awaiting_pdf = mode
+        await router.sender.send(router.chat_id, f"❌ Non reconnu : <code>{_esc(exc)}</code>\nRenvoie le texte corrigé.",
+                                 None, True)
+        return
+    await router.sender.send(router.chat_id, msg + "\n\n" + poche_texte(router), _poche_kb(), True)

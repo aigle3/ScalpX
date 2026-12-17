@@ -66,7 +66,7 @@ class Router:
         self._pending_import = self._pending_restore = b""   # Bot 4.2.0 : fichier chiffré en attente de son mot de passe
         self.awaiting_token = ""                            # Bot 3.18.0 : clé de .env attendue (message texte), ex. BACKUP_TOKEN
         self.awaiting_bulk = False                          # Bot 3.20.0 : fichier de comptes attendu (📄)
-        self.awaiting_pdf = False                           # Bot 4.22.0 : date de début du 📄 rapport PDF attendue
+        self.awaiting_pdf = ""                              # Bot 4.22.0 : saisie du 📄 rapport PDF : date | dep | ret | wal
         self._bulk = None                                   # lot de comptes en attente de confirmation (mots de passe en mémoire)
         self.remember_server = None                         # assistant : serveur mémorisé après une connexion réussie
         self._dep_sel: set[str] = set()
@@ -101,7 +101,8 @@ class Router:
         """Bot 4.8.7 : 📊 Tableau de bord (ou Accueil) annule toute saisie en cours : le bouton n'est jamais pris pour une réponse."""
         self.awaiting_bt = self.awaiting_goal = self.awaiting_preset = None
         self.awaiting_token = self.awaiting_broker = ""
-        self.awaiting_import = self.awaiting_cmd = self.awaiting_bulk = self.awaiting_pdf = False
+        self.awaiting_import = self.awaiting_cmd = self.awaiting_bulk = False
+        self.awaiting_pdf = ""
         self._pending_import = self._pending_restore = b""
         if getattr(self.dash, "bt_wiz", None):
             self.dash.bt_wiz = ("login", {})
@@ -146,7 +147,7 @@ class Router:
         if self.awaiting_broker and data not in ("d:brkadd",):
             self.awaiting_broker = ""                           # Bot 4.7.0 : autre bouton → ajout de courtier abandonné
         if self.awaiting_pdf and not data.startswith("pdf:"):
-            self.awaiting_pdf = False                           # Bot 4.22.0 : autre bouton → date du rapport PDF abandonnée
+            self.awaiting_pdf = ""                              # Bot 4.22.0 : autre bouton → saisie du rapport PDF abandonnée
         if self.awaiting_cmd and not data.startswith(("d:shc", "d:shn")):
             self.awaiting_cmd = False                           # Bot 4.6.0 : autre bouton → plus de commande attendue
         if data in ("d:home", "d:close") and self.awaiting_bt:
@@ -603,10 +604,10 @@ class Router:
         if self.awaiting_bt:
             await self._bt_text(text)
             return
-        if self.awaiting_pdf:                                   # Bot 4.22.0 : date de début du 📄 rapport PDF
-            self.awaiting_pdf = False
+        if self.awaiting_pdf:                                   # Bot 4.22.0 : date du 📄 rapport PDF ; 4.25.0 : 👛 poche
+            mode, self.awaiting_pdf = self.awaiting_pdf, ""
             from . import rapport_ui
-            await rapport_ui.on_text(self, text)
+            await rapport_ui.on_text(self, text, mode)
             return
         if self.awaiting_goal:
             iid, self.awaiting_goal = self.awaiting_goal, None

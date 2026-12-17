@@ -392,7 +392,14 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
             if i >= 0:
                 tb, te, tpb, tpe = tb + bs[i], te + es[i], tpb + pbs[i], tpe + pes[i]
         courbe.append((dt(t), round(tb, 2), round(te, 2), round(tpb, 2), round(tpe, 2)))
-    return dict(debut=dt(since), fin=dt(now), debut_demande=dt(demande) if since != demande else None,
+    from core import poche                            # 👛 argent de la poche de l'utilisateur et wallet du courtier
+    pd = poche.lire(db)
+    bilan_poche = None
+    if poche.configure(pd):
+        bilan_poche = poche.bilan(pd, now)
+        bilan_poche["wallet_date"] = dt(bilan_poche["wallet_ts"]) if bilan_poche["wallet_ts"] else None
+        bilan_poche["periode"] = round(sum(m["montant"] for m in pd["mouvements"] if since <= m["ts"] <= now), 2)
+    return dict(poche=bilan_poche, debut=dt(since), fin=dt(now), debut_demande=dt(demande) if since != demande else None,
                 devise=devise, params=params_periode(db, since, views, preset, dt),
                 courbe=courbe, mouvements=sorted(mouvements, key=lambda m: m["date"]), comptes=comptes,
                 vidages=sorted(vidages, key=lambda v: v["date"]), symboles=dict(symboles),

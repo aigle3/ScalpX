@@ -242,3 +242,37 @@ def test_pdf_longue_periode(tmp_path):
     assert k["nb_jours"] > rapport_pdf.SEMAINES_DES and len(k["pnl_mois"]) >= 32
     assert rapport_pdf.pnl_barres(k)[2] == 5.0
     assert rapport_pdf.generer(data)[:5] == b"%PDF-"
+
+
+def test_poche_saisie_et_bilan(tmp_path):
+    from core import poche
+    db = Database(tmp_path / "pk.db")
+    now = datetime(2026, 12, 18, 12).timestamp()
+    lignes = poche.parse_lignes("29/10/2026 00:11 10\n29/10/2026 22:30 10 €\n12/11 01:31 10,00\n", now)
+    assert [v for _, v in lignes] == [10, 10, 10] and lignes[0][0] == int(datetime(2026, 10, 29, 0, 11).timestamp())
+    assert poche.ajouter(db, lignes, 1) == 3 and poche.ajouter(db, lignes, 1) == 0          # doublons ignorés
+    poche.regler_wallet(db, 41.70, now)
+    b = poche.bilan(poche.lire(db), now)
+    assert b["depots"] == 30 and b["retraits"] == 0 and b["net"] == 30 and b["wallet"] == 41.70
+    poche.ajouter(db, poche.parse_lignes("15/12/2026 500", now), -1)
+    assert poche.bilan(poche.lire(db), now)["net"] == -470
+    assert poche.annuler(db) == "1 mouvement(s)" and poche.bilan(poche.lire(db), now)["net"] == 30
+    with pytest.raises(ValueError):
+        poche.parse_lignes("bonjour", now)
+    with pytest.raises(ValueError):
+        poche.parse_lignes("25/12/2026 10", now)                                            # à venir
+
+
+def test_rapport_avec_poche(tmp_path):
+    from core import poche, rapport_pdf
+    now = time.time()
+    db, views = _scenario(tmp_path, now)
+    poche.ajouter(db, [(int(now - 40 * DAY), 10.0), (int(now - 39 * DAY), 10.0), (int(now - 35 * DAY), 10.0)], 1)
+    poche.regler_wallet(db, 41.70, now)
+    data = rd.collecter(db, views, int(now - 30 * DAY), int(now), "Europe/Paris", "Martin")
+    k = rapport_pdf.calculer(data)
+    assert data["poche"]["net"] == 30 and data["poche"]["periode"] == 0
+    assert k["total"] == pytest.approx(k["cap_fin"] + 41.70)
+    assert k["gain_total"] == pytest.approx(k["total"] - 30) and k["multiple"] == pytest.approx(k["total"] / 30)
+    pytest.importorskip("reportlab")
+    assert rapport_pdf.generer(data)[:5] == b"%PDF-"

@@ -201,6 +201,12 @@ def calculer(data):
     k["transferts"] = [m for m in mv if m["type"] == "transfert_out"]
     k["symboles"] = data.get("symboles") or {}
     k["nb_jours"] = (data["fin"].date() - data["debut"].date()).days + 1
+    p = data.get("poche")                       # 👛 argent réellement sorti de la poche, et wallet du courtier
+    k["poche"] = p
+    if p:
+        k["total"] = k["cap_fin"] + p["wallet"]
+        k["gain_total"] = k["total"] - p["net"]
+        k["multiple"] = k["total"] / p["net"] if p["net"] > 0 else None
     return k
 
 
@@ -636,8 +642,12 @@ def rapport(data, k, flux):
         carte(c, m, y0, hw, 148)
         txt(c, m + 14, y0 + 126, "RÉSULTAT NET DE LA PÉRIODE", 6.8, "FB", TH["fg"])
         txt(c, m + 14, y0 + 94, eur(k["resultat"], True), 21, "FB", couleur(k["resultat"]))
-        if k["rendement"] is not None:
-            txt(c, m + 14, y0 + 74, f"{pct(k['rendement'])} de l'argent net engagé", 7.8, "F", TH["fg_fort"])
+        if k["poche"]:
+            mult = f" (×{k['multiple']:.1f})".replace(".", ",") if k["multiple"] else ""
+            txt(c, m + 14, y0 + 74, f"Depuis le début : {eur(k['gain_total'], True)}", 7.8, "FB", couleur(k["gain_total"]))
+            txt(c, m + 14, y0 + 63, f"pour {eur(k['poche']['net'])} sortis de ta poche{mult}", 7, "F", TH["fg"])
+        elif k["rendement"] is not None:
+            txt(c, m + 14, y0 + 74, f"{pct(k['rendement'])} de l'argent placé sur les comptes", 7.8, "F", TH["fg_fort"])
             txt(c, m + 14, y0 + 63, f"au maximum ({eur0(k['net_max'])} le {k['net_max_date']:%d/%m})", 7, "F", TH["fg"])
         txt(c, m + 14, y0 + 36, f"Activité sur {k['nb_jours']} jour" + ("s" if k["nb_jours"] > 1 else ""), 7.4, "FB", TH["fg_fort"])
         if data.get("debut_demande"):
@@ -646,16 +656,22 @@ def rapport(data, k, flux):
         txt(c, m + 14, y0 + 4, f"{k['nb_comptes']} comptes", 6.5, "F", TH["fg"])
         px = m + hw + 10
         pw = W - m - px
-        carte(c, px, y0, pw, 148, "Tableau de passage du capital")
+        carte(c, px, y0, pw, 148, "Passage du capital des comptes" + (" (mouvements via le wallet)" if k["poche"] else ""))
         passage(c, px + 12, y0 + 116, pw - 24, k, data)
 
-        reste = k["net_fin"]
+        pk = k["poche"]
+        reste = pk["net"] if pk else k["net_fin"]
         sym = ",".join(sorted(k["symboles"])) if k["symboles"] else ""
-        tiles = [("Capital actuel (solde)", eur(k["cap_fin"]), TH["fg_fort"], f"équité {eur(k['eq_fin'])}"),
+        t1 = (("Capital total", eur(k["total"]), TH["fg_fort"], f"comptes {eur0(k['cap_fin'])} + wallet {eur0(pk['wallet'])}")
+              if pk else ("Capital actuel (solde)", eur(k["cap_fin"]), TH["fg_fort"], f"équité {eur(k['eq_fin'])}"))
+        t4 = (("Mis de ta poche", eur(pk["depots"]), TH["c1"], f"retiré vers ta banque {eur0(pk['retraits'])}")
+              if pk else ("Argent placé max (comptes)", eur(k["net_max"]), TH["c1"], f"le {dfr(k['net_max_date'])}"))
+        tiles = [t1,
                  ("Perte / gain latent", eur(k["latent"], True), couleur(k["latent"]), "positions ouvertes"),
                  ("Reste à récupérer" if reste > 0 else "Déjà récupéré en plus", eur(abs(reste)),
-                  TH["warn"] if reste > 0 else TH["pos"], "argent net engagé : dépôts − retraits"),
-                 ("Argent net engagé max", eur(k["net_max"]), TH["c1"], f"le {dfr(k['net_max_date'])}"),
+                  TH["warn"] if reste > 0 else TH["pos"],
+                  "ta poche − ta banque" if pk else "placé sur les comptes : dépôts − retraits"),
+                 t4,
                  ("Drawdown max", eur(k["dd_eur"]), TH["neg"], f"{pct(k['dd_pct'], False)} du capital au sommet"),
                  ("Objectifs atteints", f"{k['obj_taux']:.0f} %", couleur(-1 if k["obj_perdus"] else 1),
                   f"{k['obj_rates']} ratés · {k['obj_perdus']} perdus (compte vidé)"),
@@ -666,6 +682,22 @@ def rapport(data, k, flux):
         for i, (lb, v, col, sub) in enumerate(tiles):
             kpi(c, m + (i % 4) * (tw + 8), y0 - 66 - (i // 4) * 64, tw, 56, lb, v, col, sub)
         gy = y0 - 140
+        hp = 56
+        carte(c, m, gy - hp, cw, hp, "Ta poche (argent réellement sorti / rentré)")
+        if pk:
+            wd = f" au {pk['wallet_date']:%d/%m}" if pk.get("wallet_date") else ""
+            cells = [("Mis de ta poche", eur(pk["depots"]), TH["fg_fort"]), ("Retiré vers ta banque", eur(pk["retraits"]), TH["fg_fort"]),
+                     ("Comptes (solde)", eur(k["cap_fin"]), TH["fg_fort"]), ("Wallet" + wd, eur(pk["wallet"]), TH["fg_fort"]),
+                     ("Total aujourd'hui", eur(k["total"]), TH["c1"]), ("Gain depuis le début", eur(k["gain_total"], True),
+                                                                        couleur(k["gain_total"]))]
+            colw = (cw - 24) / len(cells)
+            for i, (lb, v, col) in enumerate(cells):
+                txt(c, m + 12 + i * colw, gy - hp + 22, v, 8.6, "FB", col)
+                txt(c, m + 12 + i * colw, gy - hp + 10, lb, 6, "F", TH["fg"])
+        else:
+            txt(c, m + 12, gy - hp + 20, "Non renseigné : Telegram → Rapports → Rapport PDF → Ma poche et wallet (dépôts par carte, "
+                "retraits vers ta banque, solde du wallet).", 6.8, "F", TH["warn"])
+        gy -= hp + 8
         carte(c, m, 40, cw, gy - 40, "Capital total · tous comptes cumulés")
         c.drawImage(graph_capital(data, k, 7.6, 4.3), m + 6, 46, cw - 12, gy - 70, mask="auto")
         pied(c, W, no, n, m)
@@ -684,7 +716,7 @@ def rapport(data, k, flux):
         carte(c, m, y - hd, hw, hd, f"Drawdown en {_CUR} (max {eur0(k['dd_eur'])})")
         c.drawImage(graph_ligne([t for t, _, _ in k["courbe"]], k["dd_courbe"], 3.7, 1.25, k["nb_jours"], TH["neg"]),
                     m + 6, y - hd + 6, hw - 12, hd - 30, mask="auto")
-        carte(c, m + hw + 8, y - hd, hw, hd, f"Argent net engagé (max {eur0(k['net_max'])})")
+        carte(c, m + hw + 8, y - hd, hw, hd, f"Argent placé sur les comptes (max {eur0(k['net_max'])})")
         np_ = k["net_pts"]
         c.drawImage(graph_ligne([t for t, _ in np_], [v for _, v in np_], 3.7, 1.25, k["nb_jours"], TH["c1"], step=True,
                                 hline=(k["net_max"], "max")), m + hw + 14, y - hd + 6, hw - 12, hd - 30, mask="auto")
