@@ -14,7 +14,7 @@ from __future__ import annotations
 import io
 import threading
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import matplotlib
@@ -179,7 +179,7 @@ def _xdates(ax, n_jours):
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %Hh"))
     else:
         ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=8))
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m" if n_jours <= 180 else "%m/%y"))
 
 
 def graph_dd(k, data, w, h, th):
@@ -194,11 +194,25 @@ def graph_dd(k, data, w, h, th):
     return _png(fig)
 
 
+PARAMS_MAX = 20                          # lignes d'historique des réglages affichées
+SEMAINES_DES = 120                       # au-delà de 120 jours, barres par semaine (lisibles jusqu'à 1000 jours)
+
+
+def pnl_barres(k):
+    """Résultat par jour, ou par semaine (lundi) pour une longue période. Renvoie (dates, valeurs, largeur)."""
+    if k["nb_jours"] <= SEMAINES_DES:
+        return [x[0] for x in k["pnl_jour"]], [x[1] for x in k["pnl_jour"]], 0.75
+    sem = defaultdict(float)
+    for j, v in k["pnl_jour"]:
+        sem[j - timedelta(days=j.weekday())] += v
+    js = sorted(sem)
+    return js, [sem[j] for j in js], 5.0
+
+
 def graph_pnl_jour(k, w, h, th):
-    j = [x[0] for x in k["pnl_jour"]]
-    v = [x[1] for x in k["pnl_jour"]]
+    j, v, larg = pnl_barres(k)
     fig, ax = plt.subplots(figsize=(w, h))
-    ax.bar(j, v, color=[th["pos"] if x >= 0 else th["neg"] for x in v], width=0.75)
+    ax.bar(j, v, color=[th["pos"] if x >= 0 else th["neg"] for x in v], width=larg)
     ax.axhline(0, color=th["grid"], lw=0.8)
     _axes(ax, th["fg"], th["grid"])
     _xdates(ax, k["nb_jours"])
@@ -208,8 +222,9 @@ def graph_pnl_jour(k, w, h, th):
 
 def graph_donut(ok, rate, w, th, centre):
     fig, ax = plt.subplots(figsize=(w, w))
-    ax.pie([ok, rate], colors=[th["pos"], th["neg"]], startangle=90, counterclock=False,
-           wedgeprops=dict(width=0.28, edgecolor="none"))
+    vide = ok + rate <= 0                                          # aucun objectif sur la période
+    ax.pie([1] if vide else [ok, rate], colors=[th["grid"]] if vide else [th["pos"], th["neg"]], startangle=90,
+           counterclock=False, wedgeprops=dict(width=0.28, edgecolor="none"))
     ax.text(0, 0.08, centre, ha="center", va="center", fontsize=15, color=th["fg_fort"],
             fontweight="bold")
     ax.text(0, -0.22, "atteints", ha="center", va="center", fontsize=7, color=th["fg"])
@@ -398,16 +413,24 @@ def graph_spark(cpt, k, data, w, h, th):
 
 
 def graph_mois(k, w, h, th):
-    lab = [f"{MOIS[m - 1]}\n{a}" for (a, m), _ in k["pnl_mois"]]
+    n = len(k["pnl_mois"])
+    lab = [f"{MOIS[m - 1]}\n{a}" if n <= 8 else f"{m:02d}/{a % 100:02d}" for (a, m), _ in k["pnl_mois"]]
     v = [x[1] for x in k["pnl_mois"]]
     fig, ax = plt.subplots(figsize=(w, h))
     ax.bar(lab, v, color=[th["pos"] if x >= 0 else th["neg"] for x in v], width=0.55)
-    for i, x in enumerate(v):
-        ax.text(i, x, eur(x, True), ha="center", va="bottom" if x >= 0 else "top",
-                fontsize=6.5, color=th["fg_fort"])
+    if n <= 8:                                                     # montants lisibles seulement sur peu de mois
+        for i, x in enumerate(v):
+            ax.text(i, x, eur(x, True), ha="center", va="bottom" if x >= 0 else "top",
+                    fontsize=6.5, color=th["fg_fort"])
     ax.axhline(0, color=th["grid"], lw=0.8)
     _axes(ax, th["fg"], th["grid"])
-    ax.set_ylim(min(0, min(v)) * 1.25, max(0, max(v)) * 1.25)
+    if n > 8:
+        ax.tick_params(axis="x", labelrotation=90, labelsize=5.5)
+        step = max(1, n // 12)
+        for i, t in enumerate(ax.get_xticklabels()):
+            t.set_visible(i % step == 0)
+    lo, hi = min(0, min(v)) * 1.25, max(0, max(v)) * 1.25
+    ax.set_ylim(lo, hi if hi > lo else lo + 1)
     fig.tight_layout(pad=0.3)
     return _png(fig)
 
@@ -434,7 +457,7 @@ def entete_n(c, W, H, data, k, titre, th, m):
     txt(c, m + 62, H - 34, titre, 13, "F", th["fg_fort"])
     txt(c, W - m, H - 30, f"{dfr(data['debut'])} → {dfr(data['fin'])}", 8, "FB", th["fg_fort"], "r")
     txt(c, W - m, H - 41, f"{k['nb_comptes']} comptes · preset {k['params'][-1]['preset']} · "
-        f"seuils actuels {k['smin']:.0f} → {k['smax']:.0f} {_CUR}", 6.5, "F", th["fg"], "r")
+        + (f"seuils actuels {k['smin']:.0f} → {k['smax']:.0f} {_CUR}" if k["smax"] > 0 else "seuils inconnus"), 6.5, "F", th["fg"], "r")
     line(c, m, H - 50, W - m, H - 50, th["border"], 0.8)
 
 
@@ -584,7 +607,8 @@ def modele_e(data, k, chemin):
         fond(c, W, H, th)
         entete_n(c, W, H, data, k, "Performance", th, m)
         y = H - 62
-        carte(c, m, y - 170, W - 2 * m, 170, th, "Résultat par jour · tous comptes")
+        carte(c, m, y - 170, W - 2 * m, 170, th, "Résultat par " + ("jour" if k["nb_jours"] <= SEMAINES_DES else "semaine")
+              + " · tous comptes")
         c.drawImage(graph_pnl_jour(k, 7.6, 2.0, th), m + 6, y - 164, W - 2 * m - 12, 140, mask="auto")
         y -= 180
         carte(c, m, y - 130, W - 2 * m, 130, th, "Drawdown global (sur la performance réelle)")
@@ -594,7 +618,8 @@ def modele_e(data, k, chemin):
         carte(c, m, y - 190, hw, 190, th, "Résultat par mois")
         c.drawImage(graph_mois(k, 3.6, 2.2, th), m + 6, y - 184, hw - 12, 160, mask="auto")
         carte(c, m + hw + 10, y - 190, hw, 190, th, "Objectifs")
-        c.drawImage(graph_donut(k["obj_ok"], k["obj_rates"], 1.7, th, f"{k['obj_taux']:.0f}%"),
+        c.drawImage(graph_donut(k["obj_ok"], k["obj_rates"], 1.7, th,
+                                f"{k['obj_taux']:.0f}%" if k["obj_ok"] + k["obj_rates"] else "—"),
                     m + hw + 16, y - 170, 120, 120, mask="auto")
         st = [("Atteints", str(k["obj_ok"]), th["pos"]), ("Ratés", str(k["obj_rates"]), th["neg"]),
               ("Lancés", str(k["lances"]), th["fg_fort"]),
@@ -663,6 +688,9 @@ def modele_e(data, k, chemin):
 
     mv = lignes_mouvements(data, th)
     mpp = 36
+    pr = lignes_params(k, th)
+    if len(pr) > PARAMS_MAX:                                   # très longue période : début + derniers changements
+        pr = pr[:1] + pr[-(PARAMS_MAX - 1):]
 
     def p_params(i, ch):
         def f(c, no, n):
@@ -670,7 +698,6 @@ def modele_e(data, k, chemin):
             entete_n(c, W, H, data, k, "Réglages et mouvements" + (" (suite)" if i else ""), th, m)
             y = H - 62
             if i == 0:
-                pr = lignes_params(k, th)
                 hh = 46 + 15 * len(pr)
                 carte(c, m, y - hh, W - 2 * m, hh, th, "Historique des réglages")
                 table(c, m + 10, y - 26, [("Depuis le", 100, "l"), ("Minimum", 60, "r"),
@@ -686,7 +713,7 @@ def modele_e(data, k, chemin):
             pied(c, W, data, no, n, th, m)
         return f
 
-    first = int((H - 62 - (46 + 15 * len(k["params"]) + 10) - 40 - 40) / 14.5)
+    first = int((H - 62 - (46 + 15 * len(pr) + 10) - 40 - 40) / 14.5)
     mchunks = [mv[:first]] + [mv[j:j + mpp] for j in range(first, len(mv), mpp)]
 
     pages = [(A4, p_synthese), (A4, p_perf)]

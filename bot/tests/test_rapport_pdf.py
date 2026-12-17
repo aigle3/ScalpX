@@ -103,7 +103,7 @@ def test_parse_debut_et_borne():
     assert ui.parse_debut("25/12", now) == int(datetime(2025, 12, 25).timestamp())   # date à venir → année d'avant
     assert ui.parse_debut("20/12/2026", now) is None
     assert ui.parse_debut("n'importe quoi", now) is None
-    since, cut = ui.borner(int(now - 400 * DAY), now)
+    since, cut = ui.borner(int(now - (rd.MAX_JOURS + 200) * DAY), now)
     assert cut and since == int(now) - rd.MAX_JOURS * DAY
     assert ui.debut_du_mois(now) == int(datetime(2026, 12, 1).timestamp())
 
@@ -133,3 +133,47 @@ def test_db_echantillonnage(tmp_path):
     rows = db.balances_sampled("x", 1000, 1000 + 600 * 60, 3600)
     assert len(rows) <= 11 and rows[-1]["balance"] == 599.0              # dernier point de chaque tranche
     assert ARCHIVE
+
+
+def test_prune_detail_puis_reduit(tmp_path):
+    """Bot 4.22.1 : détaillé `full_days`, puis 1 point par tranche jusqu'à `keep_days`, supprimé au-delà."""
+    db = Database(tmp_path / "p.db")
+    now = 10 * DAY
+    for t in range(now - 6 * DAY, now, 60):
+        db.add_balance("x", float(t), 0, 0, 1, "A", ts=t)
+    db.prune(keep_days=5, full_days=1, step=3600, now=now)
+    old = db.balances("x", 0)
+    recent = [r for r in old if r["ts"] >= now - DAY]
+    ancien = [r for r in old if r["ts"] < now - DAY]
+    assert min(r["ts"] for r in old) >= now - 5 * DAY                     # au-delà de keep_days : supprimé
+    assert len(recent) == DAY // 60                                        # dernier jour : 1 point/min intact
+    assert len(ancien) == 4 * 24 and all(r["ts"] % 3600 == 3540 for r in ancien)   # dernier point de chaque heure
+    n = len(old)
+    db.prune(keep_days=5, full_days=1, step=3600, now=now)                 # rien de plus à faire
+    assert len(db.balances("x", 0)) == n
+    for t in range(now, now + DAY, 60):                                    # un jour de plus : seule la nouvelle tranche
+        db.add_balance("x", float(t), 0, 0, 1, "A", ts=t)
+    db.prune(keep_days=5, full_days=1, step=3600, now=now + DAY)
+    rows = db.balances("x", 0)
+    assert len([r for r in rows if r["ts"] >= now]) == DAY // 60
+    assert len([r for r in rows if now - DAY <= r["ts"] < now]) == 24
+
+
+def test_pdf_longue_periode(tmp_path):
+    """1000 jours (historique réduit) : courbe, barres par semaine, mois nombreux, rendu sans erreur."""
+    pytest.importorskip("reportlab")
+    from core import rapport_pdf
+    db = Database(tmp_path / "l.db")
+    now = int(time.time())
+    t0 = now - rd.MAX_JOURS * DAY
+    for iid in ("1_a", "2_b"):
+        db.add_instance(Instance(iid, int(iid[0]), "s", iid, "x", t0 - DAY, "9", DEMARRE))
+    for i, t in enumerate(range(t0, now, 3 * 3600)):
+        db.add_balance("1_a", 300 + (i % 400), 0, 0, 1, "A", ts=t)
+        db.add_balance("2_b", 500 + (i % 250), 0, 0, 1, "A", ts=t)
+    data = rd.collecter(db, [_view("1_a", 400), _view("2_b", 600)], t0, now)
+    assert len(data["courbe"]) <= rd.POINTS + 2
+    k = rapport_pdf.calculer(data)
+    assert k["nb_jours"] > rapport_pdf.SEMAINES_DES and len(k["pnl_mois"]) >= 32
+    assert rapport_pdf.pnl_barres(k)[2] == 5.0                              # barres hebdomadaires
+    assert rapport_pdf.generer(data)[:5] == b"%PDF-"

@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+# Historique des soldes (Bot 4.22.1) : détaillé 120 j, puis 1 point / 15 min jusqu'à 1000 j (rapport PDF)
+FULL_DAYS = 120
+KEEP_DAYS = 1000
+COMPACT_STEP_S = 900
+
 # États souhaités d'une instance
 EN_CREATION = "EN_CREATION"
 DEMARRE = "DEMARRE"
@@ -210,6 +215,11 @@ class Database:
         return self._all("SELECT MAX(ts) AS ts, balance FROM balances WHERE iid=? AND ts>=? AND ts<=? "
                          "GROUP BY ts / ? ORDER BY ts", (iid, since, until, max(1, int(step))))
 
+    def first_balance_ts(self) -> int | None:
+        """Plus ancien point de solde conservé (tous comptes)."""
+        r = self._all("SELECT MIN(ts) AS t FROM balances")
+        return int(r[0]["t"]) if r and r[0]["t"] is not None else None
+
     def balance_before(self, iid: str, ts: int) -> float | None:
         """Dernier solde enregistré AVANT ts (None si aucun)."""
         r = self._all("SELECT balance FROM balances WHERE iid=? AND ts<? ORDER BY ts DESC LIMIT 1", (iid, ts))
@@ -217,6 +227,11 @@ class Database:
 
     def add_event(self, iid: str, ts: int, typ: str, prio: int, text: str) -> None:
         self._exec("INSERT INTO events VALUES(?,?,?,?,?)", (iid, ts, typ, prio, text))
+
+    def events_between(self, since: int, until: int, types: tuple[str, ...]) -> list[sqlite3.Row]:
+        """Événements de certains types sur une période (rapport PDF : pas de lecture de tout le journal)."""
+        return self._all("SELECT * FROM events WHERE ts>=? AND ts<=? AND type IN (%s) ORDER BY ts" % ",".join("?" * len(types)),
+                         (since, until, *types))
 
     def events_since(self, since: int, iid: str | None = None) -> list[sqlite3.Row]:
         if iid:
@@ -354,7 +369,25 @@ class Database:
                 w.writerow(list(r))
         return buf.getvalue()
 
-    def prune(self, keep_days: int = 120) -> None:
-        """Purge de l'historique des soldes (1 point/min/instance) au-delà de keep_days."""
-        self._exec("DELETE FROM balances WHERE ts<?", (int(time.time()) - keep_days * 86400,))
-        self._exec("DELETE FROM labo WHERE ts<?", (int(time.time()) - keep_days * 86400,))
+    def prune(self, keep_days: int = KEEP_DAYS, full_days: int = FULL_DAYS, step: int = COMPACT_STEP_S,
+              now: float | None = None) -> None:
+        """Historique des soldes (1 point/min/instance) : détaillé pendant `full_days` jours (courbes 48 h → 90 j),
+        puis réduit à 1 point par `step` s (dernier de chaque tranche) jusqu'à `keep_days` jours (rapport PDF),
+        supprimé au-delà. La réduction ne repasse que sur la tranche de temps devenue « ancienne » depuis la
+        dernière fois (repère en méta) : quelques secondes au plus, même avec beaucoup de comptes."""
+        now = int(now if now is not None else time.time())
+        self._exec("DELETE FROM balances WHERE ts<?", (now - keep_days * 86400,))
+        self._exec("DELETE FROM labo WHERE ts<?", (now - FULL_DAYS * 86400,))      # mesures du labo : 120 j suffisent
+        cutoff = (now - full_days * 86400) // step * step                 # tranche entière, jamais coupée en deux
+        try:
+            done = int(self.meta_get("balances_compact_upto") or 0)
+        except ValueError:
+            done = 0
+        lo = max(0, done - step)
+        if cutoff <= lo:
+            return
+        for r in self._all("SELECT DISTINCT iid FROM balances"):
+            self._exec("DELETE FROM balances WHERE iid=? AND ts>=? AND ts<? AND rowid NOT IN ("
+                       "SELECT MAX(rowid) FROM balances WHERE iid=? AND ts>=? AND ts<? GROUP BY ts / ?)",
+                       (r["iid"], lo, cutoff, r["iid"], lo, cutoff, step))
+        self.meta_set("balances_compact_upto", str(cutoff))

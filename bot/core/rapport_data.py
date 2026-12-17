@@ -1,6 +1,6 @@
 """Bot 4.22.0 : données du 📄 rapport PDF consolidé, lues dans l'historique du bot.
 
-- Soldes : table balances (1 point/min/compte, conservée MAX_JOURS jours), échantillonnés en SQL.
+- Soldes : table balances (1 point/min/compte pendant 120 j, puis 1 point/15 min jusqu'à MAX_JOURS j), échantillonnés en SQL.
 - Dépôts / retraits : événements CASHFLOW de l'EA (montant signé dans le texte).
 - Compte ajouté pendant la période : son premier solde est un « apport » (jamais compté comme un gain).
 - Compte supprimé pendant la période : son dernier solde est une « sortie ».
@@ -16,7 +16,9 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime
 
-MAX_JOURS = 120                     # = Database.prune(keep_days) : au-delà, plus de soldes
+from storage.db import KEEP_DAYS
+
+MAX_JOURS = KEEP_DAYS               # = Database.prune : au-delà, plus de soldes
 HIST_KEY = "reglages_hist"
 HIST_MAX = 300
 POINTS = 1500                       # points de la courbe globale
@@ -106,7 +108,7 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
     vmap = {v.inst.id: v for v in views}
     devise = next((v.st.devise for v in views if v.st and v.st.devise), "EUR")
 
-    evs = [e for e in db.events_since(since) if e["ts"] <= now]
+    evs = db.events_between(since, now, ("CASHFLOW", "OBJECTIF_ATTEINT", "OBJECTIF_ANNULE", "OBJECTIF_COUPE", "OBJECTIF_AUTO"))
     flows: dict[str, list[tuple[int, float]]] = defaultdict(list)
     obj: dict[str, Counter] = defaultdict(Counter)
     for e in evs:
@@ -190,7 +192,10 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
                             courbe=[(dt(t), b) for t, b in pts]))
         series.append(([t for t, _ in pts], [b for _, b in pts], t_first, added))
 
-    grille = list(range(since, now, step)) + [now]
+    # points de la courbe = fins des tranches d'échantillonnage (GROUP BY ts / step) : le solde lu y est toujours le
+    # dernier de la tranche, cohérent avec les dépôts / retraits datés (sinon pic +retrait / −retrait sur 2 points)
+    g0 = (since // step + 1) * step - 1
+    grille = [since] + [g for g in range(g0, now, step) if g > since] + [now]
     courbe = []
     for t in grille:
         tot = 0.0

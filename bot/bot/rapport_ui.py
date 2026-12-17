@@ -11,7 +11,7 @@ from core import rapport_data as rd
 
 log = logging.getLogger("scalpx.rapport")
 
-CHOIX = (("7", "7 j"), ("30", "30 j"), ("60", "60 j"), ("90", "90 j"))
+CHOIX = (("7", "7 j"), ("30", "30 j"), ("90", "90 j"), ("182", "6 mois"), ("365", "1 an"))
 
 
 def _tz(router):
@@ -22,9 +22,10 @@ def _tz(router):
         return None
 
 
-def debut_du_mois(now: float, tz=None) -> int:
-    d = datetime.fromtimestamp(now, tz)
-    return int(d.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+def debut_du_mois(now: float, tz=None, annee: bool = False) -> int:
+    """Minuit du 1er du mois (ou du 1er janvier si annee) dans le fuseau des rapports."""
+    d = datetime.fromtimestamp(now, tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return int((d.replace(month=1) if annee else d).timestamp())
 
 
 def parse_debut(text: str, now: float, tz=None) -> int | None:
@@ -59,7 +60,8 @@ def borner(since: int, now: float) -> tuple[int, bool]:
 
 async def picker(router) -> None:
     rows = [[(lbl, f"pdf:{k}") for k, lbl in CHOIX],
-            [("🗓 Depuis le 1er du mois", "pdf:m"), ("📅 Autre date…", "pdf:date")],
+            [("🗓 Ce mois-ci", "pdf:m"), ("🗓 Cette année", "pdf:y"), ("♾ Tout", "pdf:all")],
+            [("📅 Autre date…", "pdf:date")],
             [("✖ Fermer", "pdf:close")]]
     await router.sender.send(router.chat_id,
                              "📄 <b>Rapport PDF</b> — tous les comptes, de la date choisie jusqu'à maintenant.\n"
@@ -78,8 +80,10 @@ async def on_cb(router, p: list[str], message_id: int = 0) -> str:
         router.awaiting_pdf = True
         await router.sender.send(router.chat_id, "📅 Envoie la <b>date de début</b> : JJ/MM/AAAA (ou JJ/MM).", None, True)
         return ""
-    if sub == "m":
-        since = debut_du_mois(now, _tz(router))
+    if sub in ("m", "y"):
+        since = debut_du_mois(now, _tz(router), annee=sub == "y")
+    elif sub == "all":
+        since = router.ctx.db.first_balance_ts() or int(now) - rd.MAX_JOURS * 86400
     elif sub.isdigit() and 1 <= int(sub) <= rd.MAX_JOURS:
         since = int(now) - int(sub) * 86400
     else:
@@ -110,6 +114,17 @@ def construire(router, since: int, now: int) -> bytes:
 
 
 async def envoyer(router, since: int) -> None:
+    if getattr(router, "_pdf_busy", False):                 # un rapport à la fois (CPU du VPS)
+        await router.sender.send(router.chat_id, "⏳ Un rapport PDF est déjà en préparation : il arrive.", None, True)
+        return
+    router._pdf_busy = True
+    try:
+        await _envoyer(router, since)
+    finally:
+        router._pdf_busy = False
+
+
+async def _envoyer(router, since: int) -> None:
     now = int(time.time())
     since, cut = borner(int(since), now)
     tz = _tz(router)

@@ -720,7 +720,7 @@ async def j_backup(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def j_prune(context: ContextTypes.DEFAULT_TYPE) -> None:
-    svc(context).ctx.db.prune()
+    await asyncio.to_thread(svc(context).ctx.db.prune)      # Bot 4.22.1 : réduction de l'historique hors de la boucle
 
 
 async def startup(app: Application) -> None:
