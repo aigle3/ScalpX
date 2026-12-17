@@ -1,0 +1,131 @@
+"""Bot 4.22.0 : 📄 Rapport PDF (📈 Rapports → 📄 Rapport PDF) : choix de la date de début, puis PDF consolidé
+de tous les comptes jusqu'à maintenant (modèle sombre, toujours le même ; seules les données changent)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import datetime
+
+from core import rapport_data as rd
+
+log = logging.getLogger("scalpx.rapport")
+
+CHOIX = (("7", "7 j"), ("30", "30 j"), ("60", "60 j"), ("90", "90 j"))
+
+
+def _tz(router):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(router.ctx.cfg.reports.timezone)
+    except Exception:
+        return None
+
+
+def debut_du_mois(now: float, tz=None) -> int:
+    d = datetime.fromtimestamp(now, tz)
+    return int(d.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
+def parse_debut(text: str, now: float, tz=None) -> int | None:
+    """« 15/11/2026 », « 15/11/26 », « 15/11 » (année en cours, ou précédente si la date est à venir) → minuit de ce
+    jour (fuseau des rapports). None si non reconnue ou pas dans le passé."""
+    t = text.strip().replace("-", "/").replace(".", "/").replace(" ", "")
+    today = datetime.fromtimestamp(now, tz)
+    d = None
+    for fmt in ("%d/%m/%Y", "%d/%m/%y"):
+        try:
+            d = datetime.strptime(t, fmt)
+            break
+        except ValueError:
+            pass
+    if d is None:
+        try:
+            d = datetime.strptime(f"{t}/{today.year}", "%d/%m/%Y")
+            if d.date() > today.date():
+                d = d.replace(year=today.year - 1)
+        except ValueError:
+            return None
+    d = d.replace(tzinfo=tz) if tz else d
+    ts = int(d.timestamp())
+    return ts if ts < now else None
+
+
+def borner(since: int, now: float) -> tuple[int, bool]:
+    """Début ramené à MAX_JOURS jours au plus (historique des soldes conservé). Renvoie (début, raccourci ?)."""
+    lim = int(now) - rd.MAX_JOURS * 86400
+    return (lim, True) if since < lim else (since, False)
+
+
+async def picker(router) -> None:
+    rows = [[(lbl, f"pdf:{k}") for k, lbl in CHOIX],
+            [("🗓 Depuis le 1er du mois", "pdf:m"), ("📅 Autre date…", "pdf:date")],
+            [("✖ Fermer", "pdf:close")]]
+    await router.sender.send(router.chat_id,
+                             "📄 <b>Rapport PDF</b> — tous les comptes, de la date choisie jusqu'à maintenant.\n"
+                             f"Choisis le début (historique disponible : {rd.MAX_JOURS} jours au plus).", rows, True)
+
+
+async def on_cb(router, p: list[str], message_id: int = 0) -> str:
+    sub = p[1] if len(p) > 1 else "close"
+    now = time.time()
+    if sub == "close":
+        router.awaiting_pdf = False
+        if message_id:
+            await router.sender.delete(router.chat_id, message_id)
+        return ""
+    if sub == "date":
+        router.awaiting_pdf = True
+        await router.sender.send(router.chat_id, "📅 Envoie la <b>date de début</b> : JJ/MM/AAAA (ou JJ/MM).", None, True)
+        return ""
+    if sub == "m":
+        since = debut_du_mois(now, _tz(router))
+    elif sub.isdigit() and 1 <= int(sub) <= rd.MAX_JOURS:
+        since = int(now) - int(sub) * 86400
+    else:
+        return "Période inconnue"
+    router._bg(envoyer(router, since))
+    return "⏳ Rapport PDF en préparation…"
+
+
+async def on_text(router, text: str) -> None:
+    now = time.time()
+    since = parse_debut(text, now, _tz(router))
+    if since is None:
+        router.awaiting_pdf = True
+        await router.sender.send(router.chat_id, "❌ Date non reconnue (ou à venir) : JJ/MM/AAAA, ex. 01/11/2026.", None, True)
+        return
+    await envoyer(router, since)
+
+
+def construire(router, since: int, now: int) -> bytes:
+    """Collecte + rendu (hors de la boucle du bot)."""
+    from core import rapport_pdf
+    views = router.ctx.views()
+    preset = getattr(router.dash.store, "active", "") or ""
+    data = rd.collecter(router.ctx.db, views, since, now, router.ctx.cfg.reports.timezone, preset)
+    if not data["comptes"]:
+        raise ValueError("aucun historique de solde sur cette période")
+    return rapport_pdf.generer(data)
+
+
+async def envoyer(router, since: int) -> None:
+    now = int(time.time())
+    since, cut = borner(int(since), now)
+    tz = _tz(router)
+    d0 = datetime.fromtimestamp(since, tz)
+    d1 = datetime.fromtimestamp(now, tz)
+    msg = f"⏳ Rapport PDF du {d0:%d/%m/%Y} au {d1:%d/%m/%Y} en préparation…"
+    if cut:
+        msg += f"\nℹ️ Début ramené au {d0:%d/%m/%Y} : historique conservé {rd.MAX_JOURS} jours."
+    await router.sender.send(router.chat_id, msg, None, True)
+    try:
+        pdf = await asyncio.to_thread(construire, router, since, now)
+    except Exception as exc:
+        log.exception("rapport PDF")
+        await router.sender.send(router.chat_id, f"❌ Rapport PDF impossible : {exc}", [[("✖ Fermer", "d:close")]], True)
+        return
+    name = f"ScalpX_rapport_{d0:%Y-%m-%d}_{d1:%Y-%m-%d}.pdf"
+    await router.sender.document(router.chat_id, pdf, name,
+                                 f"📄 Rapport consolidé · {d0:%d/%m/%Y} → {d1:%d/%m/%Y}")
+

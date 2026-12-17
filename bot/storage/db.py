@@ -205,6 +205,11 @@ class Database:
     def balances(self, iid: str, since: int) -> list[sqlite3.Row]:
         return self._all("SELECT * FROM balances WHERE iid=? AND ts>=? ORDER BY ts", (iid, since))
 
+    def balances_sampled(self, iid: str, since: int, until: int, step: int) -> list[sqlite3.Row]:
+        """Bot 4.22.0 (rapport PDF) : un point par tranche de `step` s (le dernier de la tranche), sans charger 1 point/min."""
+        return self._all("SELECT MAX(ts) AS ts, balance FROM balances WHERE iid=? AND ts>=? AND ts<=? "
+                         "GROUP BY ts / ? ORDER BY ts", (iid, since, until, max(1, int(step))))
+
     def balance_before(self, iid: str, ts: int) -> float | None:
         """Dernier solde enregistré AVANT ts (None si aucun)."""
         r = self._all("SELECT balance FROM balances WHERE iid=? AND ts<? ORDER BY ts DESC LIMIT 1", (iid, ts))

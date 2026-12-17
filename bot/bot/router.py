@@ -66,6 +66,7 @@ class Router:
         self._pending_import = self._pending_restore = b""   # Bot 4.2.0 : fichier chiffré en attente de son mot de passe
         self.awaiting_token = ""                            # Bot 3.18.0 : clé de .env attendue (message texte), ex. BACKUP_TOKEN
         self.awaiting_bulk = False                          # Bot 3.20.0 : fichier de comptes attendu (📄)
+        self.awaiting_pdf = False                           # Bot 4.22.0 : date de début du 📄 rapport PDF attendue
         self._bulk = None                                   # lot de comptes en attente de confirmation (mots de passe en mémoire)
         self.remember_server = None                         # assistant : serveur mémorisé après une connexion réussie
         self._dep_sel: set[str] = set()
@@ -93,13 +94,14 @@ class Router:
     def awaiting_any(self) -> bool:
         """Bot 4.8.7 : une saisie au clavier est attendue (assistant, jeton, mot de passe, objectif, preset, commande…)."""
         return bool(self.awaiting_bt or self.awaiting_token or self.awaiting_goal or self.awaiting_preset
-                    or self.awaiting_import or self.awaiting_broker or self.awaiting_cmd or self.awaiting_bulk)
+                    or self.awaiting_import or self.awaiting_broker or self.awaiting_cmd or self.awaiting_bulk
+                    or self.awaiting_pdf)
 
     def cancel_inputs(self) -> None:
         """Bot 4.8.7 : 📊 Tableau de bord (ou Accueil) annule toute saisie en cours : le bouton n'est jamais pris pour une réponse."""
         self.awaiting_bt = self.awaiting_goal = self.awaiting_preset = None
         self.awaiting_token = self.awaiting_broker = ""
-        self.awaiting_import = self.awaiting_cmd = self.awaiting_bulk = False
+        self.awaiting_import = self.awaiting_cmd = self.awaiting_bulk = self.awaiting_pdf = False
         self._pending_import = self._pending_restore = b""
         if getattr(self.dash, "bt_wiz", None):
             self.dash.bt_wiz = ("login", {})
@@ -143,6 +145,8 @@ class Router:
         head = parts[0]
         if self.awaiting_broker and data not in ("d:brkadd",):
             self.awaiting_broker = ""                           # Bot 4.7.0 : autre bouton → ajout de courtier abandonné
+        if self.awaiting_pdf and not data.startswith("pdf:"):
+            self.awaiting_pdf = False                           # Bot 4.22.0 : autre bouton → date du rapport PDF abandonnée
         if self.awaiting_cmd and not data.startswith(("d:shc", "d:shn")):
             self.awaiting_cmd = False                           # Bot 4.6.0 : autre bouton → plus de commande attendue
         if data in ("d:home", "d:close") and self.awaiting_bt:
@@ -166,6 +170,9 @@ class Router:
                 return await self._acc_cb(parts)
             if head == "cv":
                 return await self._chart_cb(parts, message_id)
+            if head == "pdf":                                   # Bot 4.22.0 : 📄 rapport PDF
+                from . import rapport_ui
+                return await rapport_ui.on_cb(self, parts, message_id)
             if head == "c":
                 return await self._cmd_cb(parts)
             if head in ("ok", "no"):
@@ -261,6 +268,10 @@ class Router:
             self.dash.set_sort(SORTS[(i + 1) % len(SORTS)])
         elif sub == "chart":
             await self._chart_picker(None)                      # Bot 4.20.0 : choix de la période
+            return ""
+        elif sub == "pdf":                                      # Bot 4.22.0 : 📄 rapport PDF (choix du début)
+            from . import rapport_ui
+            await rapport_ui.picker(self)
             return ""
         elif sub == "wkend":                                    # Bot 4.21.0 : ☀️ fin anticipée du week-end
             from core import weekend as wk
@@ -591,6 +602,11 @@ class Router:
             self._last_input = (text.strip(), time.monotonic())
         if self.awaiting_bt:
             await self._bt_text(text)
+            return
+        if self.awaiting_pdf:                                   # Bot 4.22.0 : date de début du 📄 rapport PDF
+            self.awaiting_pdf = False
+            from . import rapport_ui
+            await rapport_ui.on_text(self, text)
             return
         if self.awaiting_goal:
             iid, self.awaiting_goal = self.awaiting_goal, None

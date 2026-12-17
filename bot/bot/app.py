@@ -40,7 +40,7 @@ INPUT_SCREENS = ("btw", "bkp", "key", "opt")                 # Bot 4.8.7 : écra
 
 # --------------------------------------------------------------------------- Sender Telegram
 # Préfixes des boutons traités par le routeur (Router.on_callback) : tout nouveau préfixe DOIT être ajouté ici.
-CB_HEADS = ("d", "a", "c", "ok", "no", "dep", "x", "p", "upd", "e", "g", "z", "s", "cv")
+CB_HEADS = ("d", "a", "c", "ok", "no", "dep", "x", "p", "upd", "e", "g", "z", "s", "cv", "pdf")
 CB_PATTERN = r"^(" + "|".join(CB_HEADS) + r")(:|$)"
 
 
@@ -482,6 +482,13 @@ JOB_KW_DAILY = {**JOB_KW, "misfire_grace_time": 300}        # tâches quotidienn
 async def j_presets(context: ContextTypes.DEFAULT_TYPE) -> None:
     await svc(context).router.filters_alerts_off()      # une fois par compte (voir la fonction)
     await svc(context).router.check_presets()
+    s = svc(context)
+    try:                                                # Bot 4.22.0 : historique des seuils / preset pour le 📄 rapport PDF
+        from core import rapport_data
+        views = await asyncio.to_thread(s.ctx.views)
+        rapport_data.noter_reglages(s.ctx.db, views, getattr(s.dash.store, "active", "") or "")
+    except Exception:
+        log.exception("historique des réglages")
 
 
 async def j_preset_align(context: ContextTypes.DEFAULT_TYPE) -> None:
