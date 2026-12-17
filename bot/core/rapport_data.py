@@ -1,10 +1,19 @@
-"""Bot 4.22.0 : données du 📄 rapport PDF consolidé, lues dans l'historique du bot.
+"""Données du 📄 rapport PDF consolidé (Bot 4.22.0, revu en 4.24.0), lues dans l'historique du bot.
 
-- Soldes : table balances (1 point/min/compte pendant 120 j, puis 1 point/15 min jusqu'à MAX_JOURS j), échantillonnés en SQL.
-- Dépôts / retraits : événements CASHFLOW de l'EA (montant signé dans le texte).
-- Compte ajouté pendant la période : son premier solde est un « apport » (jamais compté comme un gain).
-- Compte supprimé pendant la période : son dernier solde est une « sortie ».
-- Cycles : table cycles ; objectifs : événements OBJECTIF_*.
+- Soldes ET équité : table balances (1 point/min/compte pendant 120 j, puis 1 point/15 min jusqu'à MAX_JOURS j).
+- Période : commence au premier solde connu si la date demandée est plus ancienne (pas de mois vides).
+- Mouvements (événements CASHFLOW de l'EA, montant signé et solde après mouvement dans le texte), classés en :
+    apport          capital de départ d'un compte ajouté pendant la période
+    depot           rechargement volontaire (compte non vide)
+    recharge_vide   rechargement d'un compte vidé (solde ≤ 1 avant le dépôt)
+    correction      remise à zéro d'un solde négatif par le courtier (pas l'argent de l'utilisateur)
+    retrait         retrait
+    sortie          solde d'un compte supprimé pendant la période
+    transfert_out / transfert_in   retrait d'un compte suivi (30 min) d'un dépôt du même montant sur un autre
+- Comptes vidés (stop-out) : solde tombé à ≤ 1 alors qu'il était > 5, sans retrait juste avant, et qui ne remonte
+  pas tout seul (sinon : simple coupure de connexion). Perte = argent présent avant la chute (24 h, flux corrigés).
+- Objectifs : lancé → atteint | raté (annulé, coupé) | perdu (compte vidé pendant l'objectif) | interrompu (nouveau
+  lancement sans issue : relance, arrêt, week-end…) | en cours (à la fin de la période).
 - Réglages : historique (min, max, preset) noté par `noter_reglages` à chaque changement (meta « reglages_hist »).
 """
 from __future__ import annotations
@@ -22,6 +31,18 @@ MAX_JOURS = KEEP_DAYS               # = Database.prune : au-delà, plus de solde
 HIST_KEY = "reglages_hist"
 HIST_MAX = 300
 POINTS = 1500                       # points de la courbe globale
+DAY = 86400
+
+VIDE = 1.0                          # solde ≤ 1 : compte vide
+VIDE_AVANT = 5.0                    # … alors qu'il avait plus de 5 juste avant
+RETOUR_SEUL = 5.0                   # remonte de plus de 5 sans dépôt : coupure de connexion, pas un compte vidé
+CORRECTION_MAX = 10.0               # sans solde dans le texte : petit dépôt sur compte vide = correction du courtier
+TRANSFERT_S = 1800                  # retrait puis dépôt sur un autre compte dans les 30 min…
+TRANSFERT_TOL = 2.0                 # … du même montant (à 2 € ou 1 % près)
+
+SIGNE = {"apport": 1, "depot": 1, "recharge_vide": 1, "correction": 1, "transfert_in": 1,
+         "retrait": -1, "sortie": -1, "transfert_out": -1}
+ENGAGE = ("apport", "depot", "recharge_vide", "retrait", "sortie")   # argent de l'utilisateur (hors courtier, hors transferts)
 
 
 # ------------------------------------------------------------------ historique des réglages
@@ -70,8 +91,9 @@ def params_periode(db, since: int, views, preset: str, dt) -> list[dict]:
     return out
 
 
-# ------------------------------------------------------------------ collecte
+# ------------------------------------------------------------------ outils
 _FLOW = re.compile(r"(DÉPÔT|RETRAIT) ([+-]?\d[\d ]*(?:\.\d+)?)")
+_BAL = re.compile(r"Balance : (-?\d[\d ]*(?:\.\d+)?)")
 
 
 def _flow(text: str) -> float:
@@ -85,13 +107,151 @@ def _flow(text: str) -> float:
         return 0.0
 
 
-def _statut(inst, view, archived: bool) -> str:
+def _solde_apres(text: str) -> float | None:
+    """Solde après le mouvement (« 💼 Balance : 1234.56 EUR »), None s'il n'est pas dans le texte."""
+    m = _BAL.search(text or "")
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(" ", ""))
+    except ValueError:
+        return None
+
+
+def drawdown(serie: list[tuple[int, float]], flux: list[tuple[int, float]]) -> tuple[float, float, int]:
+    """Plus forte baisse (€) depuis un sommet de la performance (équité − entrées + sorties cumulées), et la même en %
+    de l'argent présent au sommet augmenté des entrées faites depuis (donc entre 0 et −100 %).
+    `serie` : [(ts, équité)], `flux` : [(ts, montant signé)]. Renvoie (€, %, ts du creux)."""
+    flux = sorted(flux)
+    j, cum = 0, 0.0
+    pic = None
+    pic_cap = entre = 0.0                          # argent présent au sommet, entrées depuis
+    dd_e = dd_p = 0.0
+    creux = 0
+    for ts, v in serie:
+        while j < len(flux) and flux[j][0] <= ts:
+            cum += flux[j][1]
+            if flux[j][1] > 0:
+                entre += flux[j][1]
+            j += 1
+        perf = v - cum
+        if pic is None or perf >= pic:
+            pic, pic_cap, entre = perf, v, 0.0
+            continue
+        baisse = perf - pic
+        if baisse < dd_e:
+            base = pic_cap + entre
+            dd_e, creux = baisse, ts
+            dd_p = max(-100.0, 100 * baisse / base) if base > 0 else -100.0
+    return round(dd_e, 2), round(dd_p, 2), creux
+
+
+def _statut(view, archived: bool) -> str:
     if archived:
         return "supprimé"
     code = view.health.code if view is not None else ""
     return {"PARK": "garé", "PARKLOW": "sous_min", "WEEKEND": "weekend", "ARRETE": "arrêté"}.get(code, "actif")
 
 
+def _vidages(db, iid: str, since: int, now: int, flux: list[dict]) -> tuple[list[dict], list[tuple[int, int]]]:
+    """Épisodes « compte vidé » d'un compte (voir l'en-tête du module), et coupures de connexion (solde lu à 0 puis
+    revenu seul) : (vidages, [(début, fin)] des coupures, à retirer des courbes)."""
+    out, coupures, fin_ep = [], [], -1
+    for r in db.balances_low(iid, since, now, VIDE):
+        ts = int(r["ts"])
+        if ts < fin_ep:
+            continue
+        nxt = db.balance_next_above(iid, ts, VIDE)
+        fin_ep = int(nxt["ts"]) if nxt is not None else now + 1
+        avant = db.balance_before(iid, ts)
+        if avant is None or avant <= VIDE_AVANT:
+            continue                                                       # compte neuf ou déjà vide
+        if any(f["montant"] < 0 and ts - 900 <= f["ts"] <= ts + 300 for f in flux):
+            continue                                                       # retrait total, pas une perte
+        if nxt is not None:
+            dep = sum(f["montant"] for f in flux if f["montant"] > 0 and ts - 60 <= f["ts"] <= nxt["ts"])
+            if float(nxt["balance"]) - dep > RETOUR_SEUL:
+                coupures.append((ts, int(nxt["ts"])))                      # remonté seul : coupure de connexion
+                continue
+        out.append(dict(ts=ts, perte=_perte(db, iid, ts, avant, flux)))
+    return out, coupures
+
+
+def _perte(db, iid: str, ts: int, avant: float, flux: list[dict]) -> float:
+    """Argent présent avant la chute : plus haut solde des 24 h précédentes, corrigé des mouvements faits ensuite
+    (un retrait après le sommet n'est pas perdu, un rechargement fait avant la chute l'est)."""
+    best = avant
+    for r in db.balances_sampled(iid, ts - DAY, ts - 1, 900):
+        t, b = int(r["ts"]), float(r["balance"])
+        best = max(best, b + sum(f["montant"] for f in flux if t < f["ts"] < ts))
+    return round(max(best, 0.0), 2)
+
+
+def _classer(db, iid: str, f: dict) -> str:
+    """Type d'un dépôt : correction du courtier, rechargement d'un compte vidé ou rechargement volontaire."""
+    m, apres = f["montant"], f["apres"]
+    avant = (apres - m) if apres is not None else db.balance_before(iid, f["ts"])
+    avant = 0.0 if avant is None else avant
+    if (apres is not None and avant < -0.005 and apres <= VIDE) or (apres is None and avant <= VIDE and m <= CORRECTION_MAX):
+        return "correction"
+    return "recharge_vide" if avant <= VIDE else "depot"
+
+
+def _objectifs(evs: list[tuple[int, str]], vidages: list[dict]) -> Counter:
+    """Issue de chaque objectif lancé (voir l'en-tête du module)."""
+    o: Counter = Counter()
+    pending = False
+    for _, typ in sorted(evs + [(v["ts"], "VIDE") for v in vidages]):
+        if typ == "OBJECTIF_AUTO":
+            o["lances"] += 1
+            if pending:
+                o["interrompus"] += 1
+            pending = True
+        elif typ == "OBJECTIF_ATTEINT":
+            o["ok"] += 1
+            pending = False
+        elif typ in ("OBJECTIF_ANNULE", "OBJECTIF_COUPE"):
+            o["rates"] += 1
+            pending = False
+        elif typ == "VIDE" and pending:
+            o["perdus"] += 1
+            pending = False
+    if pending:
+        o["en_cours"] += 1
+    return o
+
+
+def _transferts(acc: list[dict]) -> None:
+    """Retrait d'un compte + dépôt du même montant sur un autre compte à moins de 30 min : transfert interne."""
+    sorties = [(a, m) for a in acc for m in a["mv"] if m["type"] == "retrait"]
+    pris: set[int] = set()
+    depots = sorted(((a, m) for a in acc for m in a["mv"] if m["type"] in ("depot", "recharge_vide")),
+                    key=lambda x: x[1]["ts"])
+    for a, d in depots:
+        cands = [(abs(m["ts"] - d["ts"]), b, m) for b, m in sorties
+                 if id(m) not in pris and b is not a and abs(m["ts"] - d["ts"]) <= TRANSFERT_S
+                 and abs(m["montant"] - d["montant"]) <= max(TRANSFERT_TOL, 0.01 * m["montant"])]
+        if cands:
+            _, b, m = min(cands, key=lambda c: c[0])
+            pris.add(id(m))
+            m["type"], m["autre"] = "transfert_out", a["label"]
+            d["type"], d["autre"] = "transfert_in", b["label"]
+
+
+def _hors_mouvements(pts: list, ts_mv: list[int], marge: int = 180) -> list:
+    """Retire les points pris à moins de 3 min d'un mouvement (sauf le premier et le dernier) : l'événement et le
+    solde qui le reflète ne sont pas lus au même instant ; un point entre les deux ferait un faux pic de performance."""
+    if len(pts) < 3 or not ts_mv:
+        return pts
+    ts_mv = sorted(ts_mv)
+
+    def proche(t):
+        i = bisect.bisect_left(ts_mv, t - marge)
+        return i < len(ts_mv) and ts_mv[i] <= t + marge
+    return [pts[0]] + [p for p in pts[1:-1] if not proche(p[0])] + [pts[-1]]
+
+
+# ------------------------------------------------------------------ collecte
 def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset: str = "") -> dict:
     """Prépare `data` pour core.rapport_pdf.generer (période since → now, secondes Unix)."""
     try:
@@ -104,108 +264,136 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         return datetime.fromtimestamp(ts, z).replace(tzinfo=None)
 
     since, now = int(since), int(now)
+    demande = since
+    first = db.first_balance_between(since, now)
+    if first is not None and first > since + DAY:                         # activité plus récente que la date demandée
+        since = int(datetime.fromtimestamp(first, z).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     step = max(300, (now - since) // POINTS)
     vmap = {v.inst.id: v for v in views}
     devise = next((v.st.devise for v in views if v.st and v.st.devise), "EUR")
+    symboles = Counter(v.st.symbole for v in views if v.st is not None and getattr(v.st, "symbole", ""))
 
     evs = db.events_between(since, now, ("CASHFLOW", "OBJECTIF_ATTEINT", "OBJECTIF_ANNULE", "OBJECTIF_COUPE", "OBJECTIF_AUTO"))
-    flows: dict[str, list[tuple[int, float]]] = defaultdict(list)
-    obj: dict[str, Counter] = defaultdict(Counter)
+    flux: dict[str, list[dict]] = defaultdict(list)
+    obj_evs: dict[str, list[tuple[int, str]]] = defaultdict(list)
     for e in evs:
-        t = e["type"]
-        if t == "CASHFLOW":
+        if e["type"] == "CASHFLOW":
             a = _flow(e["text"])
             if a:
-                flows[e["iid"]].append((int(e["ts"]), a))
-        elif t == "OBJECTIF_ATTEINT":
-            obj[e["iid"]]["ok"] += 1
-        elif t in ("OBJECTIF_ANNULE", "OBJECTIF_COUPE"):
-            obj[e["iid"]]["rate"] += 1
-        elif t == "OBJECTIF_AUTO":
-            obj[e["iid"]]["lance"] += 1
-    cycles = Counter(r["iid"] for r in db.cycles_since(since) if r["ended_ts"] <= now)
+                flux[e["iid"]].append(dict(ts=int(e["ts"]), montant=a, apres=_solde_apres(e["text"])))
+        else:
+            obj_evs[e["iid"]].append((int(e["ts"]), e["type"]))
 
-    comptes, mouvements, series = [], [], []
+    acc: list[dict] = []                                                  # données de travail, un dict par compte
     for inst in db.list(include_archived=True):
         if inst.created_at > now or (inst.archived_at and inst.archived_at < since):
             continue
         rows = db.balances_sampled(inst.id, since, now, step)
-        pts = [(int(r["ts"]), float(r["balance"])) for r in rows]
         start = db.balance_before(inst.id, since)
-        added = inst.created_at > since or (start is None and bool(pts) and pts[0][0] > since + 3600)
-        if not pts and start is None:
+        if not rows and start is None:
             continue
+        has_eq = any((r["equity"] or 0) > 0 for r in rows)                # colonne équité remplie pour ce compte ?
+        pts = [(int(r["ts"]), float(r["balance"]), float(r["equity"] or 0) if has_eq else float(r["balance"]))
+               for r in rows]
+        added = inst.created_at > since or (start is None and bool(pts) and pts[0][0] > since + 3600)
         archived = bool(inst.archived_at and since <= inst.archived_at <= now)
         view = vmap.get(inst.id)
         if not archived and view is not None and view.st is not None:
-            pts.append((now, float(view.st.solde)))
-        label = inst.label
-        depots = retraits = 0.0
-        recharges = 0
+            eq = float(getattr(view.st, "equity", 0) or 0) or float(view.st.solde)
+            pts.append((now, float(view.st.solde), eq))
+        if not pts and start is not None:                                  # aucun point dans la période
+            pts = [(now, float(start), float(start))]
+        a = dict(inst=inst, label=inst.label, view=view, added=added, archived=archived, mv=[])
         if added:
-            debut = 0.0
-            t0, b0 = pts[0]
-            depots += b0
-            mouvements.append(dict(date=dt(t0), compte=label, type="apport", montant=round(b0, 2)))
-            date_ajout = dt(t0)
+            t0, b0, _ = pts[0]
+            a.update(debut=0.0, t_first=t0, date_ajout=dt(t0))
+            a["mv"].append(dict(ts=t0, type="apport", montant=round(b0, 2)))
         else:
             debut = float(start) if start is not None else pts[0][1]
-            pts.insert(0, (since, debut))
-            date_ajout = None
-        t_first = pts[0][0]
-        net: list[tuple[int, float]] = []                 # flux nets (+ entrée / − sortie), pour la performance du compte
-        for ts, a in sorted(flows.get(inst.id, [])):
-            if added and ts <= t_first:                   # capital déjà compté comme apport
-                continue
-            if a > 0:
-                depots += a
-                recharges += 1
-                mouvements.append(dict(date=dt(ts), compte=label, type="depot", montant=round(a, 2)))
+            pts.insert(0, (since, debut, debut))
+            a.update(debut=debut, t_first=since, date_ajout=None)
+        fl = [f for f in sorted(flux.get(inst.id, []), key=lambda f: f["ts"]) if not (added and f["ts"] <= a["t_first"])]
+        a["vidages"], coupures = _vidages(db, inst.id, since, now, fl)
+        if coupures:                                                       # solde lu à 0 pendant une coupure : ignoré
+            pts = [p for p in pts if not any(c0 <= p[0] < c1 for c0, c1 in coupures)] or pts
+        for f in fl:
+            if f["montant"] < 0:
+                a["mv"].append(dict(ts=f["ts"], type="retrait", montant=round(-f["montant"], 2)))
             else:
-                retraits += -a
-                mouvements.append(dict(date=dt(ts), compte=label, type="retrait", montant=round(-a, 2)))
-            net.append((ts, a))
-        fin = pts[-1][1] if pts else debut
+                a["mv"].append(dict(ts=f["ts"], type=_classer(db, inst.id, f), montant=round(f["montant"], 2)))
+        for c in (m for m in a["mv"] if m["type"] == "correction"):         # correction sans épisode vu : compte vidé
+            if not any(v["ts"] - 3600 <= c["ts"] <= v["ts"] + 2 * DAY for v in a["vidages"]):
+                a["vidages"].append(dict(ts=c["ts"], perte=_perte(db, inst.id, c["ts"], 0.0, fl)))
+        a["vidages"].sort(key=lambda v: v["ts"])
         if archived:
-            retraits += fin
-            mouvements.append(dict(date=dt(inst.archived_at), compte=label, type="sortie", montant=round(fin, 2)))
-            pts.append((int(inst.archived_at), 0.0))
-            fin_aff = 0.0
-        else:
-            fin_aff = fin
-        # drawdown du compte, flux retirés
-        pic, dd, j, cum = None, 0.0, 0, 0.0
-        for ts, b in pts[:-1] if archived else pts:
-            while j < len(net) and net[j][0] <= ts:
-                cum += net[j][1]
-                j += 1
-            perf = b - cum
-            if pic is None or perf > pic:
-                pic = perf
-            if pic and pic > 0:
-                dd = min(dd, 100 * (perf - pic) / pic)
-        o = obj.get(inst.id, Counter())
-        comptes.append(dict(numero=label, solde_debut=round(debut, 2), solde_fin=round(fin_aff, 2), depots=round(depots, 2),
-                            retraits=round(retraits, 2), cycles=cycles.get(inst.id, 0), rechargements=recharges,
-                            objectifs_ok=o["ok"], objectifs_rates=o["rate"], lances=o["lance"], dd_max=round(dd, 2),
-                            statut=_statut(inst, view, archived), date_ajout=date_ajout,
-                            courbe=[(dt(t), b) for t, b in pts]))
-        series.append(([t for t, _ in pts], [b for _, b in pts], t_first, added))
+            a["mv"].append(dict(ts=int(inst.archived_at), type="sortie", montant=round(pts[-1][1], 2)))
+            pts.append((int(inst.archived_at), 0.0, 0.0))
+        a["pts"] = pts
+        acc.append(a)
+    _transferts(acc)
 
-    # points de la courbe = fins des tranches d'échantillonnage (GROUP BY ts / step) : le solde lu y est toujours le
-    # dernier de la tranche, cohérent avec les dépôts / retraits datés (sinon pic +retrait / −retrait sur 2 points)
+    cyc_rows: dict[str, list[int]] = defaultdict(list)
+    for r in db.cycles_since(since):
+        if r["ended_ts"] <= now:
+            cyc_rows[r["iid"]].append(int(r["ended_ts"]))
+
+    comptes, series, vidages, mouvements = [], [], [], []
+    for a in acc:
+        inst = a["inst"]
+        mv = sorted(a["mv"], key=lambda m: m["ts"])
+        pts = _hors_mouvements(a["pts"], [m["ts"] for m in mv])
+        mouvements += [dict(date=dt(m["ts"]), compte=a["label"], type=m["type"], montant=m["montant"],
+                            autre=m.get("autre", "")) for m in mv]
+        cyc = list(cyc_rows.get(inst.id, []))                              # un transfert ne termine pas un cycle
+        for m in mv:
+            if m["type"] == "transfert_out":
+                hit = [t for t in cyc if m["ts"] - 300 <= t <= m["ts"] + 3600]
+                if hit:
+                    cyc.remove(hit[0])
+        o = _objectifs(obj_evs.get(inst.id, []), a["vidages"])
+        signes = [(m["ts"], SIGNE[m["type"]] * m["montant"]) for m in mv]
+        vivant = pts[:-1] if a["archived"] else pts
+        dd_e, dd_p, _ = drawdown([(t, e) for t, _, e in vivant], signes)
+        vidages += [dict(date=dt(v["ts"]), compte=a["label"], perte=v["perte"]) for v in a["vidages"]]
+        entrees = sum(m["montant"] for m in mv if SIGNE[m["type"]] > 0)
+        sorties = sum(m["montant"] for m in mv if SIGNE[m["type"]] < 0)
+        comptes.append(dict(
+            numero=a["label"], solde_debut=round(a["debut"], 2), solde_fin=round(pts[-1][1], 2),
+            equite_fin=round(pts[-1][2], 2), depots=round(entrees, 2), retraits=round(sorties, 2),
+            cycles=len(cyc), rechargements=sum(1 for m in mv if m["type"] in ("depot", "recharge_vide")),
+            objectifs_ok=o["ok"], objectifs_rates=o["rates"], objectifs_perdus=o["perdus"],
+            objectifs_interrompus=o["interrompus"], objectifs_en_cours=o["en_cours"], lances=o["lances"],
+            dd_eur=dd_e, dd_max=dd_p, vidages=len(a["vidages"]),
+            statut=_statut(a["view"], a["archived"]), date_ajout=a["date_ajout"],
+            courbe=[(dt(t), b) for t, b, _ in pts]))
+        # performance du compte à l'heure EXACTE de chaque point (solde − entrées + sorties déjà faites) : sommée
+        # telle quelle, la performance globale n'a pas de faux pic quand un mouvement tombe entre deux points
+        cum, j, pb, pe = 0.0, 0, [], []
+        for t, b, e in pts:
+            while j < len(signes) and signes[j][0] <= t:
+                cum += signes[j][1]
+                j += 1
+            pb.append(b - cum)
+            pe.append(e - cum)
+        series.append(([t for t, _, _ in pts], [b for _, b, _ in pts], [e for _, _, e in pts], pb, pe,
+                       a["t_first"], a["added"]))
+
+    # courbe globale : points = fins des tranches d'échantillonnage (GROUP BY ts / step) : le solde lu y est le dernier
+    # de la tranche, cohérent avec les mouvements datés (sinon pic +retrait / −retrait sur 2 points)
     g0 = (since // step + 1) * step - 1
     grille = [since] + [g for g in range(g0, now, step) if g > since] + [now]
-    courbe = []
+    courbe = []                                       # (date, solde, équité, performance solde, performance équité)
     for t in grille:
-        tot = 0.0
-        for ts, bs, t_first, added in series:
+        tb = te = tpb = tpe = 0.0
+        for ts, bs, es, pbs, pes, t_first, added in series:
             if added and t < t_first:
                 continue
             i = bisect.bisect_right(ts, t) - 1
             if i >= 0:
-                tot += bs[i]
-        courbe.append((dt(t), round(tot, 2)))
-    return dict(debut=dt(since), fin=dt(now), devise=devise, params=params_periode(db, since, views, preset, dt),
-                courbe=courbe, mouvements=mouvements, comptes=comptes,
+                tb, te, tpb, tpe = tb + bs[i], te + es[i], tpb + pbs[i], tpe + pes[i]
+        courbe.append((dt(t), round(tb, 2), round(te, 2), round(tpb, 2), round(tpe, 2)))
+    return dict(debut=dt(since), fin=dt(now), debut_demande=dt(demande) if since != demande else None,
+                devise=devise, params=params_periode(db, since, views, preset, dt),
+                courbe=courbe, mouvements=sorted(mouvements, key=lambda m: m["date"]), comptes=comptes,
+                vidages=sorted(vidages, key=lambda v: v["date"]), symboles=dict(symboles),
                 objectifs_lances=sum(c["lances"] for c in comptes))

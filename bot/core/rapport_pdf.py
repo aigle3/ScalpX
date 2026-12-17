@@ -1,19 +1,15 @@
-"""Bot 4.22.0 : 📄 rapport PDF consolidé (tous les comptes) sur une période — modèle « E sombre ».
+"""📄 Rapport PDF consolidé (tous les comptes) sur une période — modèle sombre (Bot 4.22.0, revu en 4.24.0).
 
-Rendu seul (aucun accès au bot) : `generer(data)` → octets du PDF. `data` est préparé par core/rapport_data.py :
-    debut, fin (datetime), devise, params [{"date", "seuil_min", "seuil_max", "preset"}] (le dernier = actuel),
-    courbe [(datetime, capital total)], mouvements [{"date", "compte", "type", "montant"}]
-      (type : depot | retrait | apport = capital d'un compte ajouté | sortie = solde d'un compte supprimé),
-    comptes [{"numero", "solde_debut", "solde_fin", "depots", "retraits", "cycles", "rechargements",
-              "objectifs_ok", "objectifs_rates", "dd_max", "statut", "date_ajout", "courbe"}],
-    objectifs_lances (int).
+Rendu seul (aucun accès au bot) : `generer(data)` → octets du PDF. `data` est préparé par core/rapport_data.py
+(voir son en-tête : types de mouvements, comptes vidés, issues des objectifs).
+Pages : synthèse · performance · risques · comptes · fiches · réglages et mouvements.
 Dépendance : reportlab (requirements.txt) ; polices DejaVu fournies par matplotlib.
 """
 from __future__ import annotations
 
 import io
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -22,6 +18,8 @@ matplotlib.use("Agg")
 import matplotlib.dates as mdates          # noqa: E402
 import matplotlib.pyplot as plt            # noqa: E402
 import matplotlib.ticker                   # noqa: E402
+
+from core.rapport_data import ENGAGE, SIGNE    # noqa: E402
 
 try:                                       # absent tant que la mise à jour n'a pas installé la bibliothèque
     from reportlab.lib.colors import HexColor
@@ -34,12 +32,19 @@ try:                                       # absent tant que la mise à jour n'a
 except ImportError:                        # pragma: no cover
     DISPONIBLE = False
 
-MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août",
-        "sept.", "oct.", "nov.", "déc."]
+MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 SYMBOLES = {"EUR": "€", "USD": "$", "GBP": "£", "CHF": "CHF", "JPY": "¥"}
+NATURE = {"apport": "Nouveau compte (apport)", "depot": "Rechargement", "recharge_vide": "Rechargement après compte vidé",
+          "correction": "Correction solde négatif (courtier)", "retrait": "Retrait", "sortie": "Compte supprimé",
+          "transfert_out": "Transfert interne →", "transfert_in": "Transfert interne ←"}
+PARAMS_MAX = 20                            # lignes d'historique des réglages affichées
+SEMAINES_DES = 120                         # au-delà de 120 jours, barres par semaine
 _LOCK = threading.Lock()                   # devise du rapport en cours (rendus l'un après l'autre)
 _CUR = "€"
 _FONTS = False
+
+TH = dict(bg="#0B0F17", card="#121826", border="#1F2633", fg="#8B95A7", fg_fort="#E6EAF2", grid="#1F2633",
+          c1="#38BDF8", c2="#A78BFA", pos="#22C55E", neg="#F43F5E", warn="#F59E0B", gold="#EAB308", zebra="#0F1521")
 
 
 def _polices() -> None:
@@ -53,12 +58,19 @@ def _polices() -> None:
     _FONTS = True
 
 
-# ---------------------------------------------------------------- calculs
+# ---------------------------------------------------------------- formats
 def eur(v, signe=False):
     s = f"{abs(v):,.2f}".replace(",", " ").replace(".", ",") + " " + _CUR
     if v < 0:
         return "−" + s
     return ("+" + s) if signe else s
+
+
+def eur0(v, signe=False):
+    s = f"{abs(v):,.0f}".replace(",", " ") + " " + _CUR
+    if v < 0 and round(abs(v)) > 0:
+        return "−" + s
+    return ("+" + s) if signe and v > 0 else s
 
 
 def pct(v, signe=True):
@@ -71,62 +83,89 @@ def dfr(d, heure=False):
     return s + d.strftime(" %H:%M") if heure else s
 
 
-ENTREES = ("depot", "apport")      # apport = capital de départ d'un compte ajouté
-SORTIES = ("retrait", "sortie")    # sortie = solde récupéré d'un compte supprimé
+def couleur(v):
+    return TH["pos"] if v >= 0 else TH["neg"]
 
 
+# ---------------------------------------------------------------- calculs
 def params_hist(data):
-    """Historique des paramètres : [{"date", "seuil_min", "seuil_max", "preset"}].
-    Rétro-compatible avec seuil_min / seuil_max / preset uniques."""
-    h = data.get("params") or [dict(date=data["debut"], seuil_min=data["seuil_min"],
-                                    seuil_max=data["seuil_max"], preset=data["preset"])]
+    """Historique des réglages : [{"date", "seuil_min", "seuil_max", "preset"}] (le dernier = actuel)."""
+    h = data.get("params") or [dict(date=data["debut"], seuil_min=data.get("seuil_min", 0),
+                                    seuil_max=data.get("seuil_max", 0), preset=data.get("preset", ""))]
     return sorted(h, key=lambda p: p["date"])
 
 
 def calculer(data):
-    """Indicateurs dérivés, communs aux 4 modèles."""
-    c = data["courbe"]
-    k = {}
-    k["cap_debut"], k["cap_fin"] = c[0][1], c[-1][1]
-    mvs = data["mouvements"]
-    k["depots"] = sum(m["montant"] for m in mvs if m["type"] in ENTREES)
-    k["retraits"] = sum(m["montant"] for m in mvs if m["type"] in SORTIES)
-    k["apports"] = sum(m["montant"] for m in mvs if m["type"] == "apport")
-    k["sorties"] = sum(m["montant"] for m in mvs if m["type"] == "sortie")
+    """Tous les indicateurs du rapport."""
+    c = [(x[0], x[1], x[2] if len(x) > 2 else x[1]) for x in data["courbe"]]
+    mv = sorted(data["mouvements"], key=lambda m: m["date"])
+    k = {"courbe": c}
+    k["cap_debut"], k["cap_fin"], k["eq_fin"] = c[0][1], c[-1][1], c[-1][2]
+    k["latent"] = k["eq_fin"] - k["cap_fin"]
+    som = Counter()
+    for m in mv:
+        som[m["type"]] += m["montant"]
+    k["som"] = som
+    k["entrees"] = sum(v for t, v in som.items() if SIGNE.get(t, 0) > 0)
+    k["sorties"] = sum(v for t, v in som.items() if SIGNE.get(t, 0) < 0)
+    k["resultat"] = k["cap_fin"] - k["cap_debut"] - k["entrees"] + k["sorties"]
     k["params"] = params_hist(data)
     k["smin"], k["smax"] = k["params"][-1]["seuil_min"], k["params"][-1]["seuil_max"]
-    k["resultat"] = k["cap_fin"] - k["cap_debut"] - k["depots"] + k["retraits"]
-    base = k["cap_debut"] + k["depots"]
-    k["rendement"] = 100 * k["resultat"] / base if base else 0
-    k["net_retire"] = k["retraits"] - k["depots"]
 
-    # Courbe "performance" : capital + retraits cumulés − dépôts cumulés
-    mv = sorted(data["mouvements"], key=lambda m: m["date"])
-    perf, cum, i = [], 0.0, 0
-    for t, v in c:
-        while i < len(mv) and mv[i]["date"] <= t:
-            cum += mv[i]["montant"] * (1 if mv[i]["type"] in SORTIES else -1)
-            i += 1
-        perf.append(v + cum)
+    # argent net engagé : capital du début + entrées − sorties de l'utilisateur (hors courtier, hors transferts)
+    net = k["cap_debut"]
+    k["net_pts"] = [(data["debut"], net)]
+    k["net_max"], k["net_max_date"] = net, data["debut"]
+    for m in mv:
+        if m["type"] in ENGAGE:
+            net += SIGNE[m["type"]] * m["montant"]
+            k["net_pts"].append((m["date"], net))
+            if net > k["net_max"]:
+                k["net_max"], k["net_max_date"] = net, m["date"]
+    k["net_pts"].append((data["fin"], net))
+    k["net_fin"] = net
+    k["rendement"] = 100 * k["resultat"] / k["net_max"] if k["net_max"] > 0 else None
+
+    # performance (solde − entrées + sorties cumulées) : fournie par la collecte (exacte compte par compte), sinon
+    # recalculée ici ; drawdown en € et en % de l'argent présent au sommet + entrées depuis (sur l'équité)
+    flux = [(m["date"], SIGNE[m["type"]] * m["montant"]) for m in mv]
+    if all(len(x) >= 5 for x in data["courbe"]):
+        perf = [x[3] for x in data["courbe"]]
+        perf_eq = [x[4] for x in data["courbe"]]
+    else:
+        perf, perf_eq, cum, i = [], [], 0.0, 0
+        for t, b, e in c:
+            while i < len(flux) and flux[i][0] <= t:
+                cum += flux[i][1]
+                i += 1
+            perf.append(b - cum)
+            perf_eq.append(e - cum)
     k["perf"] = perf
+    entrees = sorted((t, v) for t, v in flux if v > 0)
+    pic = None
+    pic_cap = depuis = 0.0
+    k["dd_courbe"], k["dd_eur"], k["dd_pct"], j = [], 0.0, 0.0, 0
+    for (t, _, e), p in zip(c, perf_eq):
+        while j < len(entrees) and entrees[j][0] <= t:
+            depuis += entrees[j][1]
+            j += 1
+        if pic is None or p >= pic:
+            pic, pic_cap, depuis = p, e, 0.0
+        k["dd_courbe"].append(p - pic)
+        if p - pic < k["dd_eur"]:
+            k["dd_eur"] = p - pic
+            base = pic_cap + depuis
+            k["dd_pct"] = max(-100.0, 100 * (p - pic) / base) if base > 0 else -100.0
 
-    # Drawdown sur la courbe de performance (insensible aux retraits)
-    pic, dd = perf[0], []
-    for v in perf:
-        pic = max(pic, v)
-        dd.append(100 * (v - pic) / pic if pic else 0)
-    k["dd"], k["dd_max"] = dd, min(dd)
-
-    # Résultat par jour et par mois
-    jour = defaultdict(lambda: [None, None])
-    for (t, _), p in zip(c, perf):
+    # résultat par jour (et la pire journée en % du capital présent ce jour-là) et par mois
+    jour, cap_j = {}, {}
+    for (t, b, _), p in zip(c, perf):
         j = t.date()
-        if jour[j][0] is None:
-            jour[j][0] = p
+        if j not in jour:
+            jour[j], cap_j[j] = [p, p], b
         jour[j][1] = p
-    jours = sorted(jour)
     pnl_j, prev = [], perf[0]
-    for j in jours:
+    for j in sorted(jour):
         pnl_j.append((j, jour[j][1] - prev))
         prev = jour[j][1]
     k["pnl_jour"] = pnl_j
@@ -135,6 +174,8 @@ def calculer(data):
     k["jours_neg"] = sum(1 for x in actifs if x[1] < 0)
     k["meilleur_j"] = max(pnl_j, key=lambda x: x[1])
     k["pire_j"] = min(pnl_j, key=lambda x: x[1])
+    base = cap_j.get(k["pire_j"][0], 0) or 0
+    k["pire_pct"] = 100 * k["pire_j"][1] / base if base > 0 else None
     mois = defaultdict(float)
     for j, v in pnl_j:
         mois[(j.year, j.month)] += v
@@ -143,35 +184,44 @@ def calculer(data):
     cs = data["comptes"]
     k["nb_comptes"] = len(cs)
     k["cycles"] = sum(x["cycles"] for x in cs)
-    k["rechargements"] = sum(x["rechargements"] for x in cs)
-    k["obj_ok"] = sum(x["objectifs_ok"] for x in cs)
-    k["obj_rates"] = sum(x["objectifs_rates"] for x in cs)
-    tot = k["obj_ok"] + k["obj_rates"]
-    k["obj_taux"] = 100 * k["obj_ok"] / tot if tot else 0
-    k["lances"] = int(data.get("objectifs_lances") or (k["obj_ok"] + k["obj_rates"]))
+    for key, src in (("obj_ok", "objectifs_ok"), ("obj_rates", "objectifs_rates"), ("obj_perdus", "objectifs_perdus"),
+                     ("obj_interrompus", "objectifs_interrompus"), ("obj_en_cours", "objectifs_en_cours")):
+        k[key] = sum(x.get(src, 0) for x in cs)
+    issues = k["obj_ok"] + k["obj_rates"] + k["obj_perdus"]
+    k["obj_taux"] = 100 * k["obj_ok"] / issues if issues else 0
+    k["lances"] = int(data.get("objectifs_lances") or 0)
+
+    vid = data.get("vidages", [])
+    k["vidages"] = vid
+    k["vid_nb"] = len(vid)
+    k["vid_comptes"] = len({v["compte"] for v in vid})
+    k["vid_cout"] = sum(v["perte"] for v in vid)
+    par_jour = Counter(v["date"].date() for v in vid)
+    k["vid_jour"] = par_jour.most_common(1)[0] if par_jour else None
+    k["transferts"] = [m for m in mv if m["type"] == "transfert_out"]
+    k["symboles"] = data.get("symboles") or {}
     k["nb_jours"] = (data["fin"].date() - data["debut"].date()).days + 1
     return k
 
 
 # ---------------------------------------------------------------- graphiques
-def _png(fig):
+def _png(fig, dpi=200):
     b = io.BytesIO()
-    fig.savefig(b, format="png", dpi=200, transparent=True)
+    fig.savefig(b, format="png", dpi=dpi, transparent=True)
     plt.close(fig)
     b.seek(0)
     return ImageReader(b)
 
 
-def _axes(ax, fg, grid):
+def _axes(ax):
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
     for s in ("left", "bottom"):
-        ax.spines[s].set_color(grid)
-    ax.tick_params(colors=fg, labelsize=7, length=0)
-    ax.grid(axis="y", color=grid, lw=0.6)
+        ax.spines[s].set_color(TH["grid"])
+    ax.tick_params(colors=TH["fg"], labelsize=7, length=0)
+    ax.grid(axis="y", color=TH["grid"], lw=0.6)
     ax.set_axisbelow(True)
-    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(
-        lambda v, _: f"{v:,.0f}".replace(",", " ") + " " + _CUR))
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}".replace(",", " ") + " " + _CUR))
 
 
 def _xdates(ax, n_jours):
@@ -182,20 +232,69 @@ def _xdates(ax, n_jours):
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m" if n_jours <= 180 else "%m/%y"))
 
 
-def graph_dd(k, data, w, h, th):
-    t = [x[0] for x in data["courbe"]]
+def graph_capital(data, k, w, h):
+    """Capital total (solde), équité, performance réelle ; retraits, rechargements, comptes vidés, réglages, ajouts."""
+    c = k["courbe"]
+    t = [x[0] for x in c]
+    v = [x[1] for x in c]
+    e = [x[2] for x in c]
     fig, ax = plt.subplots(figsize=(w, h))
-    ax.fill_between(t, k["dd"], 0, color=th["neg"], alpha=0.35, lw=0)
-    ax.plot(t, k["dd"], color=th["neg"], lw=0.8)
-    _axes(ax, th["fg"], th["grid"])
-    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:.1f} %".replace(".", ",")))
+    lo = min(v + e + k["perf"])
+    ax.fill_between(t, v, lo, color=TH["c1"], alpha=0.12, lw=0)
+    ax.plot(t, v, color=TH["c1"], lw=1.6, label="Capital total (solde)")
+    ax.plot(t, e, color=TH["c1"], lw=0.7, alpha=0.55, label="Équité (positions ouvertes)")
+    ax.plot(t, k["perf"], color=TH["c2"], lw=1.2, ls="--", label="Performance réelle (+ sorties − entrées)")
+
+    def y_at(d):
+        return next((vv for tt, vv, _ in c if tt >= d), v[-1])
+    for m in data["mouvements"]:
+        if m["type"] in ("retrait", "sortie"):
+            ax.scatter(m["date"], y_at(m["date"]), marker="v", s=14, color=TH["neg"], zorder=5)
+        elif m["type"] in ("depot", "recharge_vide"):
+            ax.scatter(m["date"], y_at(m["date"]), marker="^", s=14, color=TH["pos"], zorder=5)
+    for vd in k["vidages"]:
+        ax.scatter(vd["date"], y_at(vd["date"]), marker="x", s=22, color=TH["warn"], zorder=6)
+    top = max(v + e + k["perf"]) * 1.06
+    for p in k["params"][1:]:
+        if data["debut"] < p["date"] <= data["fin"]:
+            ax.axvline(p["date"], color=TH["warn"], lw=0.9, ls=":")
+            ax.text(p["date"], top, f" max {p['seuil_max']:.0f} {_CUR}", color=TH["warn"], fontsize=6, va="top")
+    ajouts = Counter(cp["date_ajout"].date() for cp in data["comptes"]
+                     if cp.get("date_ajout") and data["debut"] < cp["date_ajout"] <= data["fin"])
+    for d, n in ajouts.items():
+        x = datetime.combine(d, datetime.min.time())
+        ax.axvline(x, color=TH["gold"], lw=0.7, ls="--", alpha=0.7)
+        ax.text(x, top * 0.965, f" +{n} compte" + ("s" if n > 1 else ""), color=TH["gold"], fontsize=5.5, va="top")
+    ax.scatter([], [], marker="v", s=14, color=TH["neg"], label="Retrait")
+    ax.scatter([], [], marker="^", s=14, color=TH["pos"], label="Rechargement")
+    ax.scatter([], [], marker="x", s=22, color=TH["warn"], label="Compte vidé")
+    ax.plot([], [], color=TH["warn"], ls=":", label="Changement de réglage")
+    ax.plot([], [], color=TH["gold"], ls="--", label="Compte ajouté")
+    _axes(ax)
     _xdates(ax, k["nb_jours"])
+    ax.set_ylim(lo - abs(lo) * 0.05 - 1, top * 1.01 + 1)
+    ax.legend(fontsize=5.8, frameon=False, loc="upper left", labelcolor=TH["fg"], ncol=4, bbox_to_anchor=(0, -0.08))
     fig.tight_layout(pad=0.3)
     return _png(fig)
 
 
-PARAMS_MAX = 20                          # lignes d'historique des réglages affichées
-SEMAINES_DES = 120                       # au-delà de 120 jours, barres par semaine (lisibles jusqu'à 1000 jours)
+def graph_ligne(t, v, w, h, n_jours, col, fill=True, step=False, hline=None):
+    fig, ax = plt.subplots(figsize=(w, h))
+    if step:
+        ax.step(t, v, where="post", color=col, lw=1.2)
+        if fill:
+            ax.fill_between(t, v, 0, step="post", color=col, alpha=0.18, lw=0)
+    else:
+        ax.plot(t, v, color=col, lw=0.9)
+        if fill:
+            ax.fill_between(t, v, 0, color=col, alpha=0.3, lw=0)
+    if hline is not None:
+        ax.axhline(hline[0], color=TH["warn"], lw=0.8, ls=":")
+        ax.text(t[0], hline[0], " " + hline[1], color=TH["warn"], fontsize=6, va="bottom")
+    _axes(ax)
+    _xdates(ax, n_jours)
+    fig.tight_layout(pad=0.3)
+    return _png(fig)
 
 
 def pnl_barres(k):
@@ -209,51 +308,102 @@ def pnl_barres(k):
     return js, [sem[j] for j in js], 5.0
 
 
-def graph_pnl_jour(k, w, h, th):
+def graph_pnl(k, w, h):
     j, v, larg = pnl_barres(k)
     fig, ax = plt.subplots(figsize=(w, h))
-    ax.bar(j, v, color=[th["pos"] if x >= 0 else th["neg"] for x in v], width=larg)
-    ax.axhline(0, color=th["grid"], lw=0.8)
-    _axes(ax, th["fg"], th["grid"])
+    ax.bar(j, v, color=[couleur(x) for x in v], width=larg)
+    ax.axhline(0, color=TH["grid"], lw=0.8)
+    _axes(ax)
     _xdates(ax, k["nb_jours"])
     fig.tight_layout(pad=0.3)
     return _png(fig)
 
 
-def graph_donut(ok, rate, w, th, centre):
+def graph_mois(k, w, h):
+    n = len(k["pnl_mois"])
+    lab = [f"{MOIS[m - 1]}\n{a}" if n <= 8 else f"{m:02d}/{a % 100:02d}" for (a, m), _ in k["pnl_mois"]]
+    v = [x[1] for x in k["pnl_mois"]]
+    fig, ax = plt.subplots(figsize=(w, h))
+    ax.bar(lab, v, color=[couleur(x) for x in v], width=0.55)
+    if n <= 8:
+        for i, x in enumerate(v):
+            ax.text(i, x, eur0(x, True), ha="center", va="bottom" if x >= 0 else "top", fontsize=6.5, color=TH["fg_fort"])
+    ax.axhline(0, color=TH["grid"], lw=0.8)
+    _axes(ax)
+    if n > 8:
+        ax.tick_params(axis="x", labelrotation=90, labelsize=5.5)
+        step = max(1, n // 12)
+        for i, t in enumerate(ax.get_xticklabels()):
+            t.set_visible(i % step == 0)
+    lo, hi = min(0, min(v)) * 1.25, max(0, max(v)) * 1.25
+    ax.set_ylim(lo, hi if hi > lo else lo + 1)
+    fig.tight_layout(pad=0.3)
+    return _png(fig)
+
+
+def graph_donut(parts, w, centre):
+    """parts : [(valeur, couleur)] ; anneau gris si tout est à zéro."""
+    vals = [p for p in parts if p[0] > 0] or [(1, TH["grid"])]
     fig, ax = plt.subplots(figsize=(w, w))
-    vide = ok + rate <= 0                                          # aucun objectif sur la période
-    ax.pie([1] if vide else [ok, rate], colors=[th["grid"]] if vide else [th["pos"], th["neg"]], startangle=90,
-           counterclock=False, wedgeprops=dict(width=0.28, edgecolor="none"))
-    ax.text(0, 0.08, centre, ha="center", va="center", fontsize=15, color=th["fg_fort"],
-            fontweight="bold")
-    ax.text(0, -0.22, "atteints", ha="center", va="center", fontsize=7, color=th["fg"])
+    ax.pie([p[0] for p in vals], colors=[p[1] for p in vals], startangle=90, counterclock=False,
+           wedgeprops=dict(width=0.28, edgecolor="none"))
+    ax.text(0, 0.08, centre, ha="center", va="center", fontsize=15, color=TH["fg_fort"], fontweight="bold")
+    ax.text(0, -0.22, "atteints", ha="center", va="center", fontsize=7, color=TH["fg"])
     ax.set_aspect("equal")
     fig.tight_layout(pad=0)
     return _png(fig)
 
 
-def graph_barres_comptes(data, w, h, th):
-    cs = sorted(data["comptes"], key=lambda x: x["solde_fin"] - x["solde_debut"]
-                - x["depots"] + x["retraits"])
+def res_cpt(x):
+    return x["solde_fin"] - x["solde_debut"] - x["depots"] + x["retraits"]
+
+
+def graph_barres_comptes(data, w, h):
+    cs = sorted(data["comptes"], key=res_cpt)
     noms = [(str(x["numero"])[-6:] if str(x["numero"]).isdigit() else str(x["numero"])[:12]) for x in cs]
-    v = [x["solde_fin"] - x["solde_debut"] - x["depots"] + x["retraits"] for x in cs]
+    v = [res_cpt(x) for x in cs]
     fig, ax = plt.subplots(figsize=(w, h))
-    ax.barh(noms, v, color=[th["pos"] if x >= 0 else th["neg"] for x in v], height=0.65)
-    ax.axvline(0, color=th["grid"], lw=0.8)
+    ax.barh(noms, v, color=[couleur(x) for x in v], height=0.65)
+    ax.axvline(0, color=TH["grid"], lw=0.8)
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
-    ax.spines["left"].set_color(th["grid"])
-    ax.spines["bottom"].set_color(th["grid"])
-    ax.tick_params(colors=th["fg"], labelsize=7, length=0)
-    ax.grid(axis="x", color=th["grid"], lw=0.6)
+    ax.spines["left"].set_color(TH["grid"])
+    ax.spines["bottom"].set_color(TH["grid"])
+    ax.tick_params(colors=TH["fg"], labelsize=7 if len(cs) <= 30 else 5, length=0)
+    ax.grid(axis="x", color=TH["grid"], lw=0.6)
     ax.set_axisbelow(True)
     ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f"{x:,.0f}".replace(",", " ") + " " + _CUR))
     fig.tight_layout(pad=0.3)
     return _png(fig)
 
 
-# ---------------------------------------------------------------- helpers PDF
+def graph_spark(cpt, k, data, w, h):
+    """Mini-courbe d'un compte, avec ses seuils min / max (qui suivent les réglages)."""
+    cb = cpt.get("courbe") or [(data["debut"], cpt["solde_debut"]), (data["fin"], cpt["solde_fin"])]
+    t = [x[0] for x in cb]
+    v = [x[1] for x in cb]
+    fig, ax = plt.subplots(figsize=(w, h))
+    ax.fill_between(t, v, 0, color=TH["c1"], alpha=0.12, lw=0)
+    ax.plot(t, v, color=TH["c1"], lw=1.1)
+    ps = k["params"]
+    for key, col in (("seuil_max", TH["warn"]), ("seuil_min", TH["neg"])):
+        xs, ys = [], []
+        for i, p in enumerate(ps):
+            a = max(p["date"], t[0])
+            b = ps[i + 1]["date"] if i + 1 < len(ps) else t[-1]
+            if b < t[0]:
+                continue
+            xs += [a, b]
+            ys += [p[key], p[key]]
+        ax.plot(xs, ys, color=col, lw=0.7, ls="--")
+    ax.set_ylim(0, max(v + [ps[-1]["seuil_max"], 1]) * 1.08)
+    ax.set_xlim(data["debut"], data["fin"])
+    ax.axis("off")
+    fig.tight_layout(pad=0)
+    return _png(fig, dpi=150)
+
+
+# ---------------------------------------------------------------- dessin
 def txt(c, x, y, s, size=9, font="F", color="#000000", align="l"):
     c.setFont(font, size)
     c.setFillColor(HexColor(color))
@@ -282,227 +432,142 @@ def line(c, x1, y1, x2, y2, color, w=0.5):
     c.line(x1, y1, x2, y2)
 
 
-def table(c, x, y, cols, rows, th, size=7.5, rh=15, zebra=True, head_bg=None,
-          head_fg=None, fg=None, line_c=None, header=True):
-    """cols = [(titre, largeur, align)]; rows = [[str, ...] ou (cells, couleurs)]. Renvoie y final."""
-    fg = fg or th["fg_fort"]
+def table(c, x, y, cols, rows, size=7.5, rh=15, zebra=True, header=True):
+    """cols = [(titre, largeur, align)] ; rows = [cells] ou (cells, couleurs). Renvoie le y final."""
     xs, cx = [], x
     for _, w, _ in cols:
         xs.append(cx)
         cx += w
     tw = cx - x
     if header:
-        if head_bg:
-            rect(c, x, y - rh + 4, tw, rh, head_bg)
         for (t, w, a), xx in zip(cols, xs):
-            px = xx + (w - 4 if a == "r" else 4)
-            txt(c, px, y - rh + 9, t, size - 0.5, "FB", head_fg or th["fg"], a)
+            txt(c, xx + (w - 4 if a == "r" else 4), y - rh + 9, t, size - 0.5, "FB", TH["fg"], a)
         y -= rh
-    if line_c and not head_bg:
-        line(c, x, y + 4, x + tw, y + 4, line_c, 0.8)
+        line(c, x, y + 4, x + tw, y + 4, TH["border"], 0.8)
     for i, r in enumerate(rows):
         cells, colors = (r if isinstance(r, tuple) else (r, [None] * len(r)))
         if zebra and i % 2 == 1:
-            rect(c, x, y - rh + 4, tw, rh, th["zebra"])
+            rect(c, x, y - rh + 4, tw, rh, TH["zebra"])
         for (t, w, a), xx, s, col in zip(cols, xs, cells, colors):
-            px = xx + (w - 4 if a == "r" else 4)
-            txt(c, px, y - rh + 9, s, size, "F", col or fg, a)
+            txt(c, xx + (w - 4 if a == "r" else 4), y - rh + 9, s, size, "F", col or TH["fg_fort"], a)
         y -= rh
     return y
 
 
-def lignes_mouvements(data, th, n=None):
-    mv = sorted(data["mouvements"], key=lambda m: m["date"], reverse=True)
-    rows = []
-    for m in mv[:n] if n else mv:
-        dep = m["type"] in ENTREES
-        nature = {"depot": "Dépôt / rechargement", "retrait": "Retrait",
-                  "apport": "Nouveau compte (apport)", "sortie": "Compte supprimé"}[m["type"]]
-        rows.append(([dfr(m["date"], True), str(m["compte"]), nature,
-                      eur(m["montant"] if dep else -m["montant"], True)],
-                     [None, None, None, th["pos"] if dep else th["neg"]]))
-    return rows
-
-
-def pied(c, W, data, page, total, th, m=36):
-    line(c, m, 30, W - m, 30, th["grid"])
-    txt(c, m, 19, f"ScalpX · rapport consolidé · généré le {dfr(datetime.now(), True)}",
-        6.5, "F", th["fg"])
-    txt(c, W - m, 19, f"{page} / {total}", 6.5, "F", th["fg"], "r")
-
-
-
-# ================================================================ MODÈLES E et F — sombres, multipages
-TH_N = dict(bg="#0B0F17", card="#121826", border="#1F2633", fg="#8B95A7", fg_fort="#E6EAF2",
-            grid="#1F2633", c1="#38BDF8", c2="#A78BFA", pos="#22C55E", neg="#F43F5E",
-            warn="#F59E0B", gold="#EAB308", zebra="#0F1521")
-
-
-def carte(c, x, y, w, h, th, titre=None):
-    rect(c, x, y, w, h, th["card"], 8, th["border"])
+def carte(c, x, y, w, h, titre=None):
+    rect(c, x, y, w, h, TH["card"], 8, TH["border"])
     if titre:
-        txt(c, x + 12, y + h - 18, titre.upper(), 7, "FB", th["fg"])
+        txt(c, x + 12, y + h - 18, titre.upper(), 7, "FB", TH["fg"])
 
 
-def fond(c, W, H, th):
-    rect(c, 0, 0, W, H, th["bg"])
-
-
-def graph_capital_ev(data, k, w, h, th):
-    """Courbe consolidée + changements de réglages + comptes ajoutés."""
-    t = [x[0] for x in data["courbe"]]
-    v = [x[1] for x in data["courbe"]]
-    fig, ax = plt.subplots(figsize=(w, h))
-    ax.fill_between(t, v, min(v) * 0.95, color=th["c1"], alpha=0.12, lw=0)
-    ax.plot(t, v, color=th["c1"], lw=1.6, label="Capital total (tous comptes)")
-    ax.plot(t, k["perf"], color=th["c2"], lw=1.2, ls="--", label="Performance réelle (+ retraits − apports)")
-    for m in data["mouvements"]:
-        y = next((vv for tt, vv in data["courbe"] if tt >= m["date"]), v[-1])
-        if m["type"] in SORTIES:
-            ax.scatter(m["date"], y, marker="v", s=16, color=th["neg"], zorder=5)
-        elif m["type"] == "depot":
-            ax.scatter(m["date"], y, marker="^", s=16, color=th["pos"], zorder=5)
-    top = max(v + k["perf"]) * 1.06
-    for p in k["params"][1:]:
-        if data["debut"] < p["date"] <= data["fin"]:
-            ax.axvline(p["date"], color=th["warn"], lw=0.9, ls=":")
-            ax.text(p["date"], top, f" max {p['seuil_max']:.0f} {_CUR}", color=th["warn"], fontsize=6,
-                    va="top", ha="left")
-    for cpt in data["comptes"]:
-        d = cpt.get("date_ajout")
-        if d and data["debut"] < d <= data["fin"]:
-            ax.axvline(d, color=th["gold"], lw=0.7, ls="--", alpha=0.7)
-            ax.text(d, top * 0.965, " +1 compte", color=th["gold"], fontsize=5.5, va="top")
-    ax.scatter([], [], marker="v", s=16, color=th["neg"], label="Retrait")
-    ax.scatter([], [], marker="^", s=16, color=th["pos"], label="Rechargement")
-    ax.plot([], [], color=th["warn"], ls=":", label="Changement de réglage")
-    ax.plot([], [], color=th["gold"], ls="--", label="Compte ajouté")
-    _axes(ax, th["fg"], th["grid"])
-    _xdates(ax, k["nb_jours"])
-    ax.set_ylim(min(v + k["perf"]) * 0.95, top * 1.01)
-    ax.legend(fontsize=6, frameon=False, loc="upper left", labelcolor=th["fg"], ncol=3,
-              bbox_to_anchor=(0, -0.08))
-    fig.tight_layout(pad=0.3)
-    return _png(fig)
-
-
-def graph_spark(cpt, k, data, w, h, th):
-    """Mini-courbe d'un compte, avec ses seuils min / max (qui suivent les réglages)."""
-    cb = cpt.get("courbe") or [(data["debut"], cpt["solde_debut"]), (data["fin"], cpt["solde_fin"])]
-    t = [x[0] for x in cb]
-    v = [x[1] for x in cb]
-    fig, ax = plt.subplots(figsize=(w, h))
-    ax.fill_between(t, v, 0, color=th["c1"], alpha=0.12, lw=0)
-    ax.plot(t, v, color=th["c1"], lw=1.1)
-    ps = k["params"]
-    for key, col in (("seuil_max", th["warn"]), ("seuil_min", th["neg"])):
-        xs, ys = [], []
-        for i, p in enumerate(ps):
-            a = max(p["date"], t[0])
-            b = ps[i + 1]["date"] if i + 1 < len(ps) else t[-1]
-            if b < t[0]:
-                continue
-            xs += [a, b]
-            ys += [p[key], p[key]]
-        ax.plot(xs, ys, color=col, lw=0.7, ls="--")
-    ax.set_ylim(0, max(v + [ps[-1]["seuil_max"]]) * 1.08)
-    ax.set_xlim(data["debut"], data["fin"])
-    ax.axis("off")
-    fig.tight_layout(pad=0)
-    return _png(fig)
-
-
-def graph_mois(k, w, h, th):
-    n = len(k["pnl_mois"])
-    lab = [f"{MOIS[m - 1]}\n{a}" if n <= 8 else f"{m:02d}/{a % 100:02d}" for (a, m), _ in k["pnl_mois"]]
-    v = [x[1] for x in k["pnl_mois"]]
-    fig, ax = plt.subplots(figsize=(w, h))
-    ax.bar(lab, v, color=[th["pos"] if x >= 0 else th["neg"] for x in v], width=0.55)
-    if n <= 8:                                                     # montants lisibles seulement sur peu de mois
-        for i, x in enumerate(v):
-            ax.text(i, x, eur(x, True), ha="center", va="bottom" if x >= 0 else "top",
-                    fontsize=6.5, color=th["fg_fort"])
-    ax.axhline(0, color=th["grid"], lw=0.8)
-    _axes(ax, th["fg"], th["grid"])
-    if n > 8:
-        ax.tick_params(axis="x", labelrotation=90, labelsize=5.5)
-        step = max(1, n // 12)
-        for i, t in enumerate(ax.get_xticklabels()):
-            t.set_visible(i % step == 0)
-    lo, hi = min(0, min(v)) * 1.25, max(0, max(v)) * 1.25
-    ax.set_ylim(lo, hi if hi > lo else lo + 1)
-    fig.tight_layout(pad=0.3)
-    return _png(fig)
-
-
-def res_cpt(x):
-    return x["solde_fin"] - x["solde_debut"] - x["depots"] + x["retraits"]
-
-
-def statut_sym(s, th):
-    return {"actif": ("●", th["pos"]), "garé": ("P", th["c1"]), "sous_min": ("●", th["warn"]),
-            "weekend": ("☾", th["fg"]), "arrêté": ("■", th["fg"]), "supprimé": ("✕", th["neg"])}.get(s, ("●", th["fg"]))
-
-
-def kpi(c, x, y, w, h, th, label, val, col, sub=None):
-    carte(c, x, y, w, h, th)
-    txt(c, x + 10, y + h - 16, label.upper(), 6.3, "FB", th["fg"])
+def kpi(c, x, y, w, h, label, val, col, sub=None):
+    carte(c, x, y, w, h)
+    txt(c, x + 10, y + h - 16, label.upper(), 6.3, "FB", TH["fg"])
     txt(c, x + 10, y + h - 36, val, 13 if len(val) < 12 else 11, "FB", col)
     if sub:
-        txt(c, x + 10, y + 8, sub, 6.3, "F", th["fg"])
+        txt(c, x + 10, y + 8, sub, 6.1, "F", TH["fg"])
 
 
-def entete_n(c, W, H, data, k, titre, th, m):
-    txt(c, m, H - 34, "SCALPX", 13, "FB", th["c1"])
-    txt(c, m + 62, H - 34, titre, 13, "F", th["fg_fort"])
-    txt(c, W - m, H - 30, f"{dfr(data['debut'])} → {dfr(data['fin'])}", 8, "FB", th["fg_fort"], "r")
-    txt(c, W - m, H - 41, f"{k['nb_comptes']} comptes · preset {k['params'][-1]['preset']} · "
-        + (f"seuils actuels {k['smin']:.0f} → {k['smax']:.0f} {_CUR}" if k["smax"] > 0 else "seuils inconnus"), 6.5, "F", th["fg"], "r")
-    line(c, m, H - 50, W - m, H - 50, th["border"], 0.8)
+def statut_sym(s):
+    return {"actif": ("●", TH["pos"]), "garé": ("P", TH["c1"]), "sous_min": ("●", TH["warn"]),
+            "weekend": ("☾", TH["fg"]), "arrêté": ("■", TH["fg"]), "supprimé": ("✕", TH["neg"])}.get(s, ("●", TH["fg"]))
 
 
-def passage(c, x, y, w, k, data, th, lh=17):
-    rows = [(f"Capital au {dfr(data['debut'])}", eur(k["cap_debut"]), th["fg_fort"]),
-            ("+ Apports (comptes ajoutés)", eur(k["apports"], True), th["gold"]),
-            ("+ Rechargements", eur(k["depots"] - k["apports"], True), th["pos"]),
-            ("− Retraits", eur(-k["retraits"]), th["neg"]),
-            ("+ Résultat de trading", eur(k["resultat"], True), th["pos"] if k["resultat"] >= 0 else th["neg"])]
-    for l, v, col in rows:
-        txt(c, x, y, l, 7.8, "F", th["fg"])
-        txt(c, x + w, y, v, 7.8, "FB", col, "r")
+def legende_statuts(c, x, y):
+    for i, (s, lb) in enumerate([("actif", "actif"), ("garé", "garé (max atteint)"), ("sous_min", "sous le minimum")]):
+        sym, col = statut_sym(s)
+        txt(c, x + i * 95, y, sym, 7, "FB", col)
+        txt(c, x + i * 95 + 9, y, lb, 6.5, "F", TH["fg"])
+
+
+def fond(c, W, H):
+    rect(c, 0, 0, W, H, TH["bg"])
+
+
+def periode_txt(data, k):
+    s = f"{dfr(data['debut'])} → {dfr(data['fin'])}"
+    return s
+
+
+def entete(c, W, H, data, k, titre, m):
+    txt(c, m, H - 34, "SCALPX", 13, "FB", TH["c1"])
+    txt(c, m + 62, H - 34, titre, 13, "F", TH["fg_fort"])
+    txt(c, W - m, H - 30, periode_txt(data, k), 8, "FB", TH["fg_fort"], "r")
+    seuils = (f"seuils actuels {k['smin']:.0f} → {k['smax']:.0f} {_CUR}" if k["smax"] > 0 else "seuils inconnus")
+    txt(c, W - m, H - 41, f"{k['nb_comptes']} comptes · preset {k['params'][-1]['preset']} · {seuils}", 6.5, "F", TH["fg"], "r")
+    line(c, m, H - 50, W - m, H - 50, TH["border"], 0.8)
+
+
+def pied(c, W, page, total, m):
+    line(c, m, 30, W - m, 30, TH["grid"])
+    txt(c, m, 19, f"ScalpX · rapport consolidé · généré le {dfr(datetime.now(), True)}", 6.5, "F", TH["fg"])
+    txt(c, W - m, 19, f"{page} / {total}", 6.5, "F", TH["fg"], "r")
+
+
+def passage(c, x, y, w, k, data, lh=13.2):
+    s = k["som"]
+    rows = [(f"Capital au {dfr(data['debut'])}", eur(k["cap_debut"]), TH["fg_fort"]),
+            ("+ Apports (comptes ajoutés)", eur(s["apport"], True), TH["gold"]),
+            ("+ Rechargements volontaires", eur(s["depot"], True), TH["pos"]),
+            ("+ Rechargements après compte vidé", eur(s["recharge_vide"], True), TH["warn"])]
+    if s["correction"]:
+        rows.append(("+ Corrections solde négatif (courtier)", eur(s["correction"], True), TH["warn"]))
+    rows.append(("− Retraits" + (" et comptes supprimés" if s["sortie"] else ""), eur(-(s["retrait"] + s["sortie"])), TH["neg"]))
+    ecart = s["transfert_in"] - s["transfert_out"]
+    if s["transfert_out"]:
+        rows.append((f"± Transferts internes ({eur0(s['transfert_out'])} déplacés)", eur(ecart, True), TH["c1"]))
+    rows.append(("+ Résultat de trading", eur(k["resultat"], True), couleur(k["resultat"])))
+    for lb, v, col in rows:
+        txt(c, x, y, lb, 7.4, "F", TH["fg"])
+        txt(c, x + w, y, v, 7.4, "FB", col, "r")
         y -= lh
-    line(c, x, y + lh - 5, x + w, y + lh - 5, th["fg"], 0.6)
-    txt(c, x, y, f"= Capital au {dfr(data['fin'])}", 8.5, "FB", th["fg_fort"])
-    txt(c, x + w, y, eur(k["cap_fin"]), 8.5, "FB", th["fg_fort"], "r")
+    line(c, x, y + lh - 4, x + w, y + lh - 4, TH["fg"], 0.6)
+    txt(c, x, y, f"= Capital (solde) au {dfr(data['fin'])}", 8, "FB", TH["fg_fort"])
+    txt(c, x + w, y, eur(k["cap_fin"]), 8, "FB", TH["fg_fort"], "r")
+    y -= lh
+    txt(c, x, y, "   Équité (positions ouvertes comprises)", 7, "F", TH["fg"])
+    txt(c, x + w, y, f"{eur(k['eq_fin'])} · latent {eur(k['latent'], True)}", 7, "F", couleur(k["latent"]), "r")
 
 
-def lignes_cpt_n(data, th, ajout=True):
+def lignes_comptes(data):
     rows = []
     for x in sorted(data["comptes"], key=lambda z: -res_cpt(z)):
         r = res_cpt(x)
-        base = x["solde_debut"] + x["depots"]
-        sym, sc = statut_sym(x["statut"], th)
+        sym, sc = statut_sym(x["statut"])
         d = x.get("date_ajout")
         aj = d.strftime("%d/%m") if d and data["debut"] < d <= data["fin"] else "—"
-        cells = [sym, str(x["numero"])] + ([aj] if ajout else []) + [
-            eur(x["solde_debut"]), eur(x["depots"]), eur(x["retraits"]), eur(x["solde_fin"]),
-            eur(r, True), pct(100 * r / base if base else 0), str(x["cycles"]),
-            f'{x["objectifs_ok"]}/{x["objectifs_ok"] + x["objectifs_rates"]}', pct(x["dd_max"], False)]
-        cols = [sc, None] + ([th["gold"] if aj != "—" else th["fg"]] if ajout else []) + [
-            None, None, None, None, th["pos"] if r >= 0 else th["neg"],
-            th["pos"] if r >= 0 else th["neg"], None, None, th["neg"]]
-        rows.append((cells, cols))
+        lat = x.get("equite_fin", x["solde_fin"]) - x["solde_fin"]
+        nobj = x["objectifs_ok"] + x["objectifs_rates"] + x.get("objectifs_perdus", 0)
+        vid = x.get("vidages", 0)
+        rows.append(([sym, str(x["numero"]), aj, eur0(x["solde_debut"]), eur0(x["depots"]), eur0(x["retraits"]),
+                      eur0(x["solde_fin"]), eur0(lat, True), eur0(r, True), str(x["cycles"]), f"{x['objectifs_ok']}/{nobj}",
+                      str(vid) if vid else "—", eur0(x.get("dd_eur", 0))],
+                     [sc, None, TH["gold"] if aj != "—" else TH["fg"], None, None, None, None,
+                      couleur(lat) if abs(lat) >= 0.5 else TH["fg"], couleur(r), None, None,
+                      TH["warn"] if vid else TH["fg"], TH["neg"]]))
     return rows
 
 
-def ligne_total(k, data, ajout=True):
-    return ([ "", f"TOTAL · {k['nb_comptes']}"] + ([""] if ajout else []) + [
-        eur(sum(x["solde_debut"] for x in data["comptes"])), eur(k["depots"]), eur(k["retraits"]),
-        eur(k["cap_fin"]), eur(k["resultat"], True), pct(k["rendement"]), str(k["cycles"]),
-        f"{k['obj_ok']}/{k['obj_ok'] + k['obj_rates']}", pct(k["dd_max"], False)], [None] * 13)
+def ligne_total(k, data):
+    lat = k["latent"]
+    return (["", f"TOTAL · {k['nb_comptes']}", "", eur0(k["cap_debut"]), eur0(k["entrees"]), eur0(k["sorties"]),
+             eur0(k["cap_fin"]), eur0(lat, True), eur0(k["resultat"], True), str(k["cycles"]),
+             f"{k['obj_ok']}/{k['obj_ok'] + k['obj_rates'] + k['obj_perdus']}", str(k["vid_nb"]) if k["vid_nb"] else "—",
+             eur0(k["dd_eur"])], [None] * 13)
 
 
-def lignes_params(k, th):
+def lignes_mouvements(data):
+    rows = []
+    for m in sorted(data["mouvements"], key=lambda m: m["date"], reverse=True):
+        sg = SIGNE[m["type"]]
+        nat = NATURE[m["type"]] + (f" {m['autre']}" if m.get("autre") else "")
+        col = TH["c1"] if m["type"].startswith("transfert") else (TH["warn"] if m["type"] in ("correction", "recharge_vide")
+                                                                  else couleur(sg))
+        rows.append(([dfr(m["date"], True), str(m["compte"]), nat, eur(sg * m["montant"], True)], [None, None, None, col]))
+    return rows
+
+
+def lignes_params(k):
     rows, prev = [], None
     for p in k["params"]:
         if prev is None:
@@ -516,213 +581,285 @@ def lignes_params(k, th):
             if p["preset"] != prev["preset"]:
                 d.append(f"preset {prev['preset']} → {p['preset']}")
             ch = " · ".join(d) or "—"
-        rows.append(([dfr(p["date"], True), f"{p['seuil_min']:.0f} {_CUR}", f"{p['seuil_max']:.0f} {_CUR}",
-                      p["preset"], ch], [None, th["neg"], th["warn"], None, th["fg_fort"]]))
+        rows.append(([dfr(p["date"], True), f"{p['seuil_min']:.0f} {_CUR}", f"{p['seuil_max']:.0f} {_CUR}", p["preset"], ch],
+                     [None, TH["neg"], TH["warn"], None, TH["fg_fort"]]))
         prev = p
     return rows
 
 
-def legende_statuts(c, x, y, th):
-    for i, (s, l) in enumerate([("actif", "actif"), ("garé", "garé (max atteint)"),
-                                ("sous_min", "sous le minimum")]):
-        sym, col = statut_sym(s, th)
-        xx = x + i * 95
-        txt(c, xx, y, sym, 7, "FB", col)
-        txt(c, xx + 9, y, l, 6.5, "F", th["fg"])
-
-
-def fiche_compte(c, x, y, w, h, cpt, k, data, th):
-    carte(c, x, y, w, h, th)
+def fiche_compte(c, x, y, w, h, cpt, k, data):
+    carte(c, x, y, w, h)
     r = res_cpt(cpt)
-    sym, sc = statut_sym(cpt["statut"], th)
+    sym, sc = statut_sym(cpt["statut"])
     txt(c, x + 10, y + h - 17, sym, 8, "FB", sc)
-    txt(c, x + 21, y + h - 17, str(cpt["numero"]), 8.5, "FM", th["fg_fort"])
+    txt(c, x + 21, y + h - 17, str(cpt["numero"]), 8.5, "FM", TH["fg_fort"])
     d = cpt.get("date_ajout")
     if d and data["debut"] < d <= data["fin"]:
-        txt(c, x + w - 10, y + h - 17, f"ajouté le {d.strftime('%d/%m')}", 6.3, "F", th["gold"], "r")
-    txt(c, x + 10, y + h - 36, eur(cpt["solde_fin"]), 12, "FB", th["fg_fort"])
-    txt(c, x + w - 10, y + h - 36, eur(r, True), 10, "FB", th["pos"] if r >= 0 else th["neg"], "r")
-    gh = h - 72
-    c.drawImage(graph_spark(cpt, k, data, w / 72, gh / 72, th), x + 6, y + 26, w - 12, gh, mask="auto")
-    stats = [("cycles", str(cpt["cycles"])), ("retraits", eur(cpt["retraits"])),
-             ("obj.", f"{cpt['objectifs_ok']}/{cpt['objectifs_ok'] + cpt['objectifs_rates']}"),
-             ("DD", pct(cpt["dd_max"], False))]
-    cw = (w - 20) / 4
-    for i, (l, v) in enumerate(stats):
-        txt(c, x + 10 + i * cw, y + 14, v, 6.8, "FB", th["fg_fort"])
-        txt(c, x + 10 + i * cw, y + 5, l, 5.8, "F", th["fg"])
+        txt(c, x + w - 10, y + h - 17, f"ajouté le {d.strftime('%d/%m')}", 6.3, "F", TH["gold"], "r")
+    txt(c, x + 10, y + h - 36, eur(cpt["solde_fin"]), 12, "FB", TH["fg_fort"])
+    txt(c, x + w - 10, y + h - 36, eur(r, True), 10, "FB", couleur(r), "r")
+    lat = cpt.get("equite_fin", cpt["solde_fin"]) - cpt["solde_fin"]
+    if abs(lat) >= 0.5:
+        txt(c, x + 10, y + h - 47, f"équité {eur(cpt['equite_fin'])} · latent {eur(lat, True)}", 6, "F", couleur(lat))
+    gh = h - 82
+    c.drawImage(graph_spark(cpt, k, data, w / 72, gh / 72), x + 6, y + 26, w - 12, gh, mask="auto")
+    nobj = cpt["objectifs_ok"] + cpt["objectifs_rates"] + cpt.get("objectifs_perdus", 0)
+    stats = [("cycles", str(cpt["cycles"]), TH["fg_fort"]), ("sorties", eur0(cpt["retraits"]), TH["fg_fort"]),
+             ("obj.", f"{cpt['objectifs_ok']}/{nobj}", TH["fg_fort"]), ("DD", eur0(cpt.get("dd_eur", 0)), TH["neg"]),
+             ("vidé", str(cpt.get("vidages", 0)), TH["warn"] if cpt.get("vidages") else TH["fg_fort"])]
+    cw = (w - 20) / len(stats)
+    for i, (lb, v, col) in enumerate(stats):
+        txt(c, x + 10 + i * cw, y + 14, v, 6.8, "FB", col)
+        txt(c, x + 10 + i * cw, y + 5, lb, 5.8, "F", TH["fg"])
 
 
-def _rendre(pages, chemin, taille):  # chemin : fichier ou flux
-    c = canvas.Canvas(chemin, pagesize=taille)
+# ---------------------------------------------------------------- pages
+def _rendre(pages, flux):
+    c = canvas.Canvas(flux, pagesize=A4)
     n = len(pages)
-    for i, (sz, f) in enumerate(pages):
-        c.setPageSize(sz)
+    for i, f in enumerate(pages):
         f(c, i + 1, n)
         c.showPage()
     c.save()
 
 
-# ---------------------------------------------------------------- E : rapport sombre portrait
-def modele_e(data, k, chemin):
-    th = TH_N
+def rapport(data, k, flux):
     W, H = A4
     m = 26
-    pages = []
+    cw = W - 2 * m
 
     def p_synthese(c, no, n):
-        fond(c, W, H, th)
-        entete_n(c, W, H, data, k, "Rapport consolidé", th, m)
-        # héros + tableau de passage
-        y0 = H - 178
-        hw = (W - 2 * m - 10) * 0.42
-        carte(c, m, y0, hw, 116, th)
-        txt(c, m + 14, y0 + 94, "RÉSULTAT NET DE LA PÉRIODE", 6.8, "FB", th["fg"])
-        txt(c, m + 14, y0 + 62, eur(k["resultat"], True), 22, "FB",
-            th["pos"] if k["resultat"] >= 0 else th["neg"])
-        txt(c, m + 14, y0 + 42, f"{pct(k['rendement'])} sur le capital engagé", 8, "F", th["fg_fort"])
-        txt(c, m + 14, y0 + 16, f"{k['nb_jours']} jours · {k['nb_comptes']} comptes", 7, "F", th["fg"])
+        fond(c, W, H)
+        entete(c, W, H, data, k, "Rapport consolidé", m)
+        y0 = H - 210
+        hw = cw * 0.40
+        carte(c, m, y0, hw, 148)
+        txt(c, m + 14, y0 + 126, "RÉSULTAT NET DE LA PÉRIODE", 6.8, "FB", TH["fg"])
+        txt(c, m + 14, y0 + 94, eur(k["resultat"], True), 21, "FB", couleur(k["resultat"]))
+        if k["rendement"] is not None:
+            txt(c, m + 14, y0 + 74, f"{pct(k['rendement'])} de l'argent net engagé", 7.8, "F", TH["fg_fort"])
+            txt(c, m + 14, y0 + 63, f"au maximum ({eur0(k['net_max'])} le {k['net_max_date']:%d/%m})", 7, "F", TH["fg"])
+        txt(c, m + 14, y0 + 36, f"Activité sur {k['nb_jours']} jour" + ("s" if k["nb_jours"] > 1 else ""), 7.4, "FB", TH["fg_fort"])
+        if data.get("debut_demande"):
+            txt(c, m + 14, y0 + 25, f"(demandé depuis le {data['debut_demande']:%d/%m/%Y},", 6.5, "F", TH["fg"])
+            txt(c, m + 14, y0 + 15, "aucune activité avant)", 6.5, "F", TH["fg"])
+        txt(c, m + 14, y0 + 4, f"{k['nb_comptes']} comptes", 6.5, "F", TH["fg"])
         px = m + hw + 10
         pw = W - m - px
-        carte(c, px, y0, pw, 116, th, "Tableau de passage du capital")
-        passage(c, px + 14, y0 + 76, pw - 28, k, data, th, lh=14)
-        # 8 tuiles
-        tiles = [("Capital actuel", eur(k["cap_fin"]), th["fg_fort"], f"début {eur(k['cap_debut'])}"),
-                 ("Retiré net", eur(k["net_retire"], True), th["c1"], f"{sum(1 for x in data['mouvements'] if x['type']=='retrait')} retraits"),
-                 ("Cycles complétés", str(k["cycles"]), th["c2"], "max atteint puis retrait"),
-                 ("Drawdown max", pct(k["dd_max"], False), th["neg"], "global, hors retraits"),
-                 ("Objectifs atteints", f"{k['obj_taux']:.0f} %", th["pos"], f"{k['obj_ok']} / {k['obj_ok'] + k['obj_rates']}"),
-                 ("Objectifs lancés", str(k["lances"]), th["fg_fort"], f"{k['obj_rates']} ratés"),
-                 ("Rechargements", str(k["rechargements"]), th["warn"], eur(k["depots"] - k["apports"])),
-                 ("Comptes ajoutés", str(sum(1 for x in data["comptes"] if x.get("date_ajout") and x["date_ajout"] > data["debut"])), th["gold"], eur(k["apports"]))]
-        tw = (W - 2 * m - 3 * 8) / 4
-        for i, (l, v, col, sub) in enumerate(tiles):
-            kpi(c, m + (i % 4) * (tw + 8), y0 - 66 - (i // 4) * 64, tw, 56, th, l, v, col, sub)
+        carte(c, px, y0, pw, 148, "Tableau de passage du capital")
+        passage(c, px + 12, y0 + 116, pw - 24, k, data)
+
+        reste = k["net_fin"]
+        sym = ",".join(sorted(k["symboles"])) if k["symboles"] else ""
+        tiles = [("Capital actuel (solde)", eur(k["cap_fin"]), TH["fg_fort"], f"équité {eur(k['eq_fin'])}"),
+                 ("Perte / gain latent", eur(k["latent"], True), couleur(k["latent"]), "positions ouvertes"),
+                 ("Reste à récupérer" if reste > 0 else "Déjà récupéré en plus", eur(abs(reste)),
+                  TH["warn"] if reste > 0 else TH["pos"], "argent net engagé : dépôts − retraits"),
+                 ("Argent net engagé max", eur(k["net_max"]), TH["c1"], f"le {dfr(k['net_max_date'])}"),
+                 ("Drawdown max", eur(k["dd_eur"]), TH["neg"], f"{pct(k['dd_pct'], False)} du capital au sommet"),
+                 ("Objectifs atteints", f"{k['obj_taux']:.0f} %", couleur(-1 if k["obj_perdus"] else 1),
+                  f"{k['obj_rates']} ratés · {k['obj_perdus']} perdus (compte vidé)"),
+                 ("Comptes vidés", str(k["vid_nb"]), TH["warn"] if k["vid_nb"] else TH["pos"],
+                  (f"coût {eur0(k['vid_cout'])} · {k['vid_jour'][1]} le {k['vid_jour'][0]:%d/%m}" if k["vid_jour"] else "aucun")),
+                 ("Cycles complétés", str(k["cycles"]), TH["c2"], "transferts internes exclus" + (f" · {sym}" if sym else ""))]
+        tw = (cw - 3 * 8) / 4
+        for i, (lb, v, col, sub) in enumerate(tiles):
+            kpi(c, m + (i % 4) * (tw + 8), y0 - 66 - (i // 4) * 64, tw, 56, lb, v, col, sub)
         gy = y0 - 140
-        carte(c, m, 40, W - 2 * m, gy - 40, th, "Capital total · tous comptes cumulés")
-        c.drawImage(graph_capital_ev(data, k, 7.6, 4.6, th), m + 6, 46, W - 2 * m - 12, gy - 70, mask="auto")
-        pied(c, W, data, no, n, th, m)
+        carte(c, m, 40, cw, gy - 40, "Capital total · tous comptes cumulés")
+        c.drawImage(graph_capital(data, k, 7.6, 4.3), m + 6, 46, cw - 12, gy - 70, mask="auto")
+        pied(c, W, no, n, m)
 
     def p_perf(c, no, n):
-        fond(c, W, H, th)
-        entete_n(c, W, H, data, k, "Performance", th, m)
+        fond(c, W, H)
+        entete(c, W, H, data, k, "Performance", m)
         y = H - 62
-        carte(c, m, y - 170, W - 2 * m, 170, th, "Résultat par " + ("jour" if k["nb_jours"] <= SEMAINES_DES else "semaine")
-              + " · tous comptes")
-        c.drawImage(graph_pnl_jour(k, 7.6, 2.0, th), m + 6, y - 164, W - 2 * m - 12, 140, mask="auto")
-        y -= 180
-        carte(c, m, y - 130, W - 2 * m, 130, th, "Drawdown global (sur la performance réelle)")
-        c.drawImage(graph_dd(k, data, 7.6, 1.45, th), m + 6, y - 124, W - 2 * m - 12, 100, mask="auto")
-        y -= 140
-        hw = (W - 2 * m - 10) / 2
-        carte(c, m, y - 190, hw, 190, th, "Résultat par mois")
-        c.drawImage(graph_mois(k, 3.6, 2.2, th), m + 6, y - 184, hw - 12, 160, mask="auto")
-        carte(c, m + hw + 10, y - 190, hw, 190, th, "Objectifs")
-        c.drawImage(graph_donut(k["obj_ok"], k["obj_rates"], 1.7, th,
-                                f"{k['obj_taux']:.0f}%" if k["obj_ok"] + k["obj_rates"] else "—"),
-                    m + hw + 16, y - 170, 120, 120, mask="auto")
-        st = [("Atteints", str(k["obj_ok"]), th["pos"]), ("Ratés", str(k["obj_rates"]), th["neg"]),
-              ("Lancés", str(k["lances"]), th["fg_fort"]),
-              ("Taux", f"{k['obj_taux']:.0f} %", th["fg_fort"])]
-        for i, (l, v, col) in enumerate(st):
-            txt(c, m + hw + 145, y - 60 - i * 20, l, 7.5, "F", th["fg"])
-            txt(c, W - m - 12, y - 60 - i * 20, v, 8.5, "FB", col, "r")
-        y -= 200
-        carte(c, m, 40, W - 2 * m, y - 40, th, "Records")
-        rec = [("Meilleur jour", f"{dfr(k['meilleur_j'][0])}", eur(k["meilleur_j"][1], True), th["pos"]),
-               ("Pire jour", f"{dfr(k['pire_j'][0])}", eur(k["pire_j"][1], True), th["neg"]),
-               ("Jours gagnants / perdants", "", f"{k['jours_pos']} / {k['jours_neg']}", th["fg_fort"]),
-               ("Résultat moyen par jour actif", "", eur(k["resultat"] / max(1, k["jours_pos"] + k["jours_neg"]), True), th["fg_fort"])]
-        for i, (l, d, v, col) in enumerate(rec):
-            yy = y - 38 - i * 17
-            txt(c, m + 14, yy, l, 7.8, "F", th["fg"])
-            txt(c, W / 2 + 40, yy, d, 7.8, "F", th["fg_fort"], "r")
-            txt(c, W - m - 14, yy, v, 8, "FB", col, "r")
-        pied(c, W, data, no, n, th, m)
+        hb = 145
+        par = "jour" if k["nb_jours"] <= SEMAINES_DES else "semaine"
+        carte(c, m, y - hb, cw, hb, f"Résultat par {par} · tous comptes")
+        c.drawImage(graph_pnl(k, 7.6, 1.7), m + 6, y - hb + 6, cw - 12, hb - 30, mask="auto")
+        y -= hb + 8
+        hd = 115
+        hw = (cw - 8) / 2
+        carte(c, m, y - hd, hw, hd, f"Drawdown en {_CUR} (max {eur0(k['dd_eur'])})")
+        c.drawImage(graph_ligne([t for t, _, _ in k["courbe"]], k["dd_courbe"], 3.7, 1.25, k["nb_jours"], TH["neg"]),
+                    m + 6, y - hd + 6, hw - 12, hd - 30, mask="auto")
+        carte(c, m + hw + 8, y - hd, hw, hd, f"Argent net engagé (max {eur0(k['net_max'])})")
+        np_ = k["net_pts"]
+        c.drawImage(graph_ligne([t for t, _ in np_], [v for _, v in np_], 3.7, 1.25, k["nb_jours"], TH["c1"], step=True,
+                                hline=(k["net_max"], "max")), m + hw + 14, y - hd + 6, hw - 12, hd - 30, mask="auto")
+        y -= hd + 8
+        ho = 185
+        carte(c, m, y - ho, hw, ho, "Résultat par mois")
+        c.drawImage(graph_mois(k, 3.6, 2.1), m + 6, y - ho + 6, hw - 12, ho - 30, mask="auto")
+        ox = m + hw + 8
+        carte(c, ox, y - ho, hw, ho, "Objectifs")
+        c.drawImage(graph_donut([(k["obj_ok"], TH["pos"]), (k["obj_rates"], TH["neg"]), (k["obj_perdus"], TH["warn"])], 1.5,
+                                f"{k['obj_taux']:.0f}%" if k["obj_ok"] + k["obj_rates"] + k["obj_perdus"] else "—"),
+                    ox + 6, y - ho + 50, 108, 108, mask="auto")
+        st = [("Lancés", k["lances"], TH["fg_fort"]), ("Atteints", k["obj_ok"], TH["pos"]),
+              ("Ratés (annulés, coupés)", k["obj_rates"], TH["neg"]), ("Perdus (compte vidé)", k["obj_perdus"], TH["warn"]),
+              ("Interrompus", k["obj_interrompus"], TH["fg"]), ("En cours", k["obj_en_cours"], TH["fg"])]
+        for i, (lb, v, col) in enumerate(st):
+            txt(c, ox + 118, y - 40 - i * 17, lb, 7, "F", TH["fg"])
+            txt(c, ox + hw - 12, y - 40 - i * 17, str(v), 8, "FB", col, "r")
+        txt(c, ox + 12, y - ho + 30, "Taux = atteints / (atteints + ratés + perdus).", 5.8, "F", TH["fg"])
+        txt(c, ox + 12, y - ho + 21, "Interrompus : relancé sans issue (redémarrage, arrêt,", 5.8, "F", TH["fg"])
+        txt(c, ox + 12, y - ho + 12, "week-end, nouvel objectif) ; en cours : pas encore fini.", 5.8, "F", TH["fg"])
+        y -= ho + 8
+        carte(c, m, 40, cw, y - 40, "Records")
+        pire = eur(k["pire_j"][1], True) + (f"  ({pct(k['pire_pct'])} du capital)" if k["pire_pct"] is not None else "")
+        rec = [("Meilleur jour", dfr(k["meilleur_j"][0]), eur(k["meilleur_j"][1], True), TH["pos"]),
+               ("Pire jour", dfr(k["pire_j"][0]), pire, TH["neg"]),
+               ("Jours gagnants / perdants", "", f"{k['jours_pos']} / {k['jours_neg']}", TH["fg_fort"]),
+               ("Résultat moyen par jour actif", "", eur(k["resultat"] / max(1, k["jours_pos"] + k["jours_neg"]), True), TH["fg_fort"])]
+        for i, (lb, d, v, col) in enumerate(rec):
+            yy = y - 36 - i * 16
+            if yy < 48:
+                break
+            txt(c, m + 14, yy, lb, 7.6, "F", TH["fg"])
+            txt(c, W / 2 + 10, yy, d, 7.6, "F", TH["fg_fort"], "r")
+            txt(c, W - m - 14, yy, v, 7.8, "FB", col, "r")
+        pied(c, W, no, n, m)
 
-    cols = [("", 12, "l"), ("Compte", 58, "l"), ("Ajouté", 34, "r"), ("Début", 50, "r"),
-            ("Apports+dép.", 52, "r"), ("Retraits", 50, "r"), ("Solde fin", 50, "r"),
-            ("Résultat", 52, "r"), ("Rdt", 38, "r"), ("Cyc.", 24, "r"), ("Obj.", 44, "r"),
-            ("DD", 0, "r")]
-    cols[-1] = ("DD", W - 2 * m - 20 - sum(x[1] for x in cols[:-1]), "r")
-    rows = lignes_cpt_n(data, th)
+    vid_rows = [([dfr(v["date"], True), str(v["compte"]), eur(-v["perte"])], [None, None, TH["neg"]])
+                for v in reversed(k["vidages"])]
+    tr_rows = [([dfr(t["date"], True), str(t["compte"]), str(t.get("autre", "")), eur(t["montant"])],
+                [None, None, None, TH["c1"]]) for t in reversed(k["transferts"])]
+
+    def p_risques(c, no, n):
+        fond(c, W, H)
+        entete(c, W, H, data, k, "Risques", m)
+        y = H - 62
+        s = k["som"]
+        hs = 120
+        carte(c, m, y - hs, cw, hs, "Comptes vidés (stop-out)")
+        jour = f"{k['vid_jour'][1]} le {dfr(k['vid_jour'][0])}" if k["vid_jour"] else "—"
+        lig = [("Comptes vidés sur la période", f"{k['vid_nb']} fois · {k['vid_comptes']} compte(s) différent(s)"),
+               ("Le plus de comptes vidés le même jour", jour),
+               ("Argent perdu dans ces comptes", eur(k["vid_cout"])),
+               ("Rechargements après compte vidé", eur(s["recharge_vide"])),
+               ("Corrections de solde négatif (courtier)", eur(s["correction"])),
+               ("Objectifs perdus (compte vidé pendant l'objectif)", str(k["obj_perdus"]))]
+        for i, (lb, v) in enumerate(lig):
+            txt(c, m + 14, y - 36 - i * 13.5, lb, 7.5, "F", TH["fg"])
+            txt(c, W - m - 14, y - 36 - i * 13.5, v, 7.8, "FB", TH["warn"] if k["vid_nb"] else TH["fg_fort"], "r")
+        y -= hs + 8
+        nv = max(0, min(len(vid_rows), 22))
+        hv = 46 + 14 * max(1, nv) + (12 if len(vid_rows) > nv else 0)
+        carte(c, m, y - hv, cw, hv, "Détail des comptes vidés")
+        if vid_rows:
+            table(c, m + 10, y - 24, [("Date", 130, "l"), ("Compte", 140, "l"), ("Argent perdu", cw - 290, "r")],
+                  vid_rows[:nv], size=7.2, rh=14)
+            if len(vid_rows) > nv:
+                txt(c, m + 14, y - hv + 8, f"… et {len(vid_rows) - nv} autre(s) plus ancien(s)", 6.5, "F", TH["fg"])
+        else:
+            txt(c, m + 14, y - 40, "Aucun compte vidé sur la période.", 7.5, "F", TH["pos"])
+        y -= hv + 8
+        nt = max(0, min(len(tr_rows), int((y - 40 - 150) / 14)))
+        ht = 46 + 14 * max(1, nt)
+        carte(c, m, y - ht, cw, ht, f"Transferts internes détectés ({len(tr_rows)})")
+        if tr_rows:
+            table(c, m + 10, y - 24, [("Date", 120, "l"), ("De", 110, "l"), ("Vers", 110, "l"), ("Montant", cw - 360, "r")],
+                  tr_rows[:nt], size=7.2, rh=14)
+        else:
+            txt(c, m + 14, y - 40, "Aucun : retrait puis dépôt du même montant sur un autre compte dans les 30 min.",
+                7, "F", TH["fg"])
+        y -= ht + 8
+        carte(c, m, 40, cw, y - 40, "Concentration")
+        syms = k["symboles"]
+        if syms:
+            principal, nb = max(syms.items(), key=lambda x: x[1])
+            l1 = (f"{nb} compte(s) sur {k['nb_comptes']} tradent le même instrument ({principal})"
+                  f" avec le même preset ({k['params'][-1]['preset']}).")
+        else:
+            l1 = f"Les {k['nb_comptes']} comptes tradent avec le même preset ({k['params'][-1]['preset']})."
+        for i, l in enumerate([l1, "Un mouvement fort de cet instrument touche tous les comptes en même temps :",
+                               "plusieurs comptes peuvent être vidés le même jour (voir ci-dessus).",
+                               "Pire jour : " + eur(k["pire_j"][1], True) + f" le {dfr(k['pire_j'][0])}"
+                               + (f" ({pct(k['pire_pct'])} du capital)" if k["pire_pct"] is not None else "") + "."]):
+            if y - 36 - i * 12 < 46:
+                break
+            txt(c, m + 14, y - 36 - i * 12, l, 7.4, "F", TH["fg_fort"] if i == 0 else TH["fg"])
+        pied(c, W, no, n, m)
+
+    cols = [("", 12, "l"), ("Compte", 56, "l"), ("Ajouté", 32, "r"), ("Début", 44, "r"), ("Entrées", 46, "r"),
+            ("Sorties", 46, "r"), ("Solde fin", 46, "r"), ("Latent", 40, "r"), ("Résultat", 50, "r"), ("Cyc.", 24, "r"),
+            ("Obj.", 44, "r"), ("Vidé", 26, "r"), ("DD", 0, "r")]
+    cols[-1] = ("DD", cw - 20 - sum(x[1] for x in cols[:-1]), "r")
+    rows = lignes_comptes(data)
     par = 30
     chunks = [rows[i:i + par] for i in range(0, len(rows), par)] or [[]]
 
     def p_comptes(i, ch):
         def f(c, no, n):
-            fond(c, W, H, th)
-            entete_n(c, W, H, data, k, "Comptes" + (" (suite)" if i else ""), th, m)
-            hh = 40 + 15.5 * (len(ch) + (2 if i == len(chunks) - 1 else 1))
-            carte(c, m, H - 62 - hh, W - 2 * m, hh, th)
-            y = table(c, m + 10, H - 70, cols, ch, th, size=7, rh=15.5, line_c=th["border"])
-            if i == len(chunks) - 1:
-                rect(c, m + 10, y - 11, W - 2 * m - 20, 15.5, "#172033")
-                table(c, m + 10, y, cols, [ligne_total(k, data)], th, size=7, rh=15.5, zebra=False, header=False)
-            legende_statuts(c, m + 10, H - 62 - hh + 10, th)
+            fond(c, W, H)
+            entete(c, W, H, data, k, "Comptes" + (" (suite)" if i else ""), m)
+            last = i == len(chunks) - 1
+            hh = 52 + 15 * (len(ch) + (2 if last else 1))
+            carte(c, m, H - 62 - hh, cw, hh)
+            y = table(c, m + 10, H - 70, cols, ch, size=6.8, rh=15)
+            if last:
+                rect(c, m + 10, y - 11, cw - 20, 15, "#172033")
+                table(c, m + 10, y, cols, [ligne_total(k, data)], size=6.8, rh=15, zebra=False, header=False)
+            legende_statuts(c, m + 10, H - 62 - hh + 18)
+            txt(c, m + 10, H - 62 - hh + 7, "Entrées : apports, rechargements, corrections, transferts reçus · Sorties : "
+                "retraits, transferts envoyés · DD : drawdown max en " + _CUR, 5.8, "F", TH["fg"])
             yb = H - 62 - hh - 10
-            if i == len(chunks) - 1 and yb > 200:
-                carte(c, m, 40, W - 2 * m, yb - 40, th, "Résultat par compte")
-                c.drawImage(graph_barres_comptes(data, 7.6, (yb - 80) / 72, th), m + 6, 46,
-                            W - 2 * m - 12, yb - 76, mask="auto")
-            pied(c, W, data, no, n, th, m)
+            if last and yb > 200:
+                carte(c, m, 40, cw, yb - 40, "Résultat par compte")
+                c.drawImage(graph_barres_comptes(data, 7.6, (yb - 80) / 72), m + 6, 46, cw - 12, yb - 76, mask="auto")
+            pied(c, W, no, n, m)
         return f
 
-    cpts = sorted(data["comptes"], key=lambda z: z["numero"])
+    cpts = sorted(data["comptes"], key=lambda z: str(z["numero"]))
     fpp = 8
 
     def p_fiches(i, grp):
         def f(c, no, n):
-            fond(c, W, H, th)
-            entete_n(c, W, H, data, k, "Fiches comptes" + (" (suite)" if i else ""), th, m)
-            fw, fh = (W - 2 * m - 10) / 2, (H - 62 - 46 - 3 * 10) / 4
+            fond(c, W, H)
+            entete(c, W, H, data, k, "Fiches comptes" + (" (suite)" if i else ""), m)
+            fw, fh = (cw - 10) / 2, (H - 62 - 46 - 3 * 10) / 4
             for j, cp in enumerate(grp):
-                fiche_compte(c, m + (j % 2) * (fw + 10), H - 62 - fh - (j // 2) * (fh + 10),
-                             fw, fh, cp, k, data, th)
-            txt(c, m, 36, "- - -", 7, "FB", th["warn"])
-            txt(c, m + 20, 36, "seuil max (suit les réglages)", 6.3, "F", th["fg"])
-            txt(c, m + 140, 36, "- - -", 7, "FB", th["neg"])
-            txt(c, m + 160, 36, "seuil min", 6.3, "F", th["fg"])
-            pied(c, W, data, no, n, th, m)
+                fiche_compte(c, m + (j % 2) * (fw + 10), H - 62 - fh - (j // 2) * (fh + 10), fw, fh, cp, k, data)
+            txt(c, m, 36, "- - -", 7, "FB", TH["warn"])
+            txt(c, m + 20, 36, "seuil max (suit les réglages)", 6.3, "F", TH["fg"])
+            txt(c, m + 140, 36, "- - -", 7, "FB", TH["neg"])
+            txt(c, m + 160, 36, "seuil min", 6.3, "F", TH["fg"])
+            pied(c, W, no, n, m)
         return f
 
-    mv = lignes_mouvements(data, th)
+    mv = lignes_mouvements(data)
     mpp = 36
-    pr = lignes_params(k, th)
+    pr = lignes_params(k)
     if len(pr) > PARAMS_MAX:                                   # très longue période : début + derniers changements
         pr = pr[:1] + pr[-(PARAMS_MAX - 1):]
 
-    def p_params(i, ch):
+    def p_reglages(i, ch):
         def f(c, no, n):
-            fond(c, W, H, th)
-            entete_n(c, W, H, data, k, "Réglages et mouvements" + (" (suite)" if i else ""), th, m)
+            fond(c, W, H)
+            entete(c, W, H, data, k, "Réglages et mouvements" + (" (suite)" if i else ""), m)
             y = H - 62
             if i == 0:
                 hh = 46 + 15 * len(pr)
-                carte(c, m, y - hh, W - 2 * m, hh, th, "Historique des réglages")
-                table(c, m + 10, y - 26, [("Depuis le", 100, "l"), ("Minimum", 60, "r"),
-                                          ("Max (arrêt)", 70, "r"), ("Preset", 70, "l"),
-                                          ("Changement", W - 2 * m - 320, "l")],
-                      pr, th, size=7.3, rh=15, line_c=th["border"])
+                carte(c, m, y - hh, cw, hh, "Historique des réglages")
+                table(c, m + 10, y - 26, [("Depuis le", 100, "l"), ("Minimum", 60, "r"), ("Max (arrêt)", 70, "r"),
+                                          ("Preset", 70, "l"), ("Changement", cw - 320, "l")], pr, size=7.3, rh=15)
                 y -= hh + 10
-            hh = y - 40
-            carte(c, m, 40, W - 2 * m, hh, th, "Journal des mouvements de fonds")
-            table(c, m + 10, y - 26, [("Date", 110, "l"), ("Compte", 90, "l"), ("Nature", 160, "l"),
-                                      ("Montant", W - 2 * m - 380, "r")], ch, th, size=7.3, rh=14.5,
-                  line_c=th["border"])
-            pied(c, W, data, no, n, th, m)
+            carte(c, m, 40, cw, y - 40, "Journal des mouvements de fonds")
+            table(c, m + 10, y - 26, [("Date", 100, "l"), ("Compte", 80, "l"), ("Nature", 230, "l"),
+                                      ("Montant", cw - 430, "r")], ch, size=7.1, rh=14.5)
+            pied(c, W, no, n, m)
         return f
 
     first = int((H - 62 - (46 + 15 * len(pr) + 10) - 40 - 40) / 14.5)
     mchunks = [mv[:first]] + [mv[j:j + mpp] for j in range(first, len(mv), mpp)]
 
-    pages = [(A4, p_synthese), (A4, p_perf)]
-    pages += [(A4, p_comptes(i, ch)) for i, ch in enumerate(chunks)]
-    pages += [(A4, p_fiches(i, cpts[j:j + fpp])) for i, j in enumerate(range(0, len(cpts), fpp))]
-    pages += [(A4, p_params(i, ch)) for i, ch in enumerate(mchunks)]
-    _rendre(pages, chemin, A4)
-
-
+    pages = [p_synthese, p_perf, p_risques]
+    pages += [p_comptes(i, ch) for i, ch in enumerate(chunks)]
+    pages += [p_fiches(i, cpts[j:j + fpp]) for i, j in enumerate(range(0, len(cpts), fpp))]
+    pages += [p_reglages(i, ch) for i, ch in enumerate(mchunks)]
+    _rendre(pages, flux)
 
 
 def generer(data: dict) -> bytes:
@@ -734,5 +871,5 @@ def generer(data: dict) -> bytes:
         _polices()
         _CUR = SYMBOLES.get((data.get("devise") or "EUR").upper(), data.get("devise") or "€")
         buf = io.BytesIO()
-        modele_e(data, calculer(data), buf)
+        rapport(data, calculer(data), buf)
         return buf.getvalue()

@@ -212,8 +212,24 @@ class Database:
 
     def balances_sampled(self, iid: str, since: int, until: int, step: int) -> list[sqlite3.Row]:
         """Bot 4.22.0 (rapport PDF) : un point par tranche de `step` s (le dernier de la tranche), sans charger 1 point/min."""
-        return self._all("SELECT MAX(ts) AS ts, balance FROM balances WHERE iid=? AND ts>=? AND ts<=? "
+        return self._all("SELECT MAX(ts) AS ts, balance, equity FROM balances WHERE iid=? AND ts>=? AND ts<=? "
                          "GROUP BY ts / ? ORDER BY ts", (iid, since, until, max(1, int(step))))
+
+    def balances_low(self, iid: str, since: int, until: int, seuil: float) -> list[sqlite3.Row]:
+        """Bot 4.24.0 : points où le solde est au plus `seuil` (comptes vidés)."""
+        return self._all("SELECT ts, balance FROM balances WHERE iid=? AND ts>=? AND ts<=? AND balance<=? ORDER BY ts",
+                         (iid, since, until, seuil))
+
+    def balance_next_above(self, iid: str, ts: int, seuil: float) -> sqlite3.Row | None:
+        """Premier point APRÈS ts dont le solde dépasse `seuil` (fin d'un épisode « compte vidé »)."""
+        r = self._all("SELECT ts, balance FROM balances WHERE iid=? AND ts>? AND balance>? ORDER BY ts LIMIT 1",
+                      (iid, ts, seuil))
+        return r[0] if r else None
+
+    def first_balance_between(self, since: int, until: int) -> int | None:
+        """Premier point de solde (tous comptes) dans la période : début réel de l'activité."""
+        r = self._all("SELECT MIN(ts) AS t FROM balances WHERE ts>=? AND ts<=?", (since, until))
+        return int(r[0]["t"]) if r and r[0]["t"] is not None else None
 
     def first_balance_ts(self) -> int | None:
         """Plus ancien point de solde conservé (tous comptes)."""
