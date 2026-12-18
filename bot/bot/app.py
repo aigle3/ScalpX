@@ -405,8 +405,9 @@ async def h_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     if isinstance(err, RetryAfter):
         log.warning("Flood Telegram : attendre %s s", err.retry_after)
         return
-    if isinstance(err, NetworkError):                    # coupure réseau (polling) : une ligne, sans trace, comme avant
-        log.error("erreur non gérée : %s: %s", type(err).__name__, err)
+    if isinstance(err, NetworkError):                    # coupure réseau : la bibliothèque réessaie toute seule
+        log.warning("réseau : Telegram injoignable un instant (%s: %s), nouvel essai automatique",
+                    type(err).__name__, err)             # Bot 4.27.1 : avertissement, plus une « erreur non gérée »
         return
     where = ""
     if isinstance(update, Update) and update.callback_query is not None:
@@ -775,13 +776,26 @@ async def post_init(app: Application) -> None:
     s: Services = app.bot_data["svc"]
     await app.bot.delete_my_commands()                  # aucune commande « / » : tout passe par des boutons
     app.create_task(startup(app))
-    app.create_task(loop_lag_watch(freeze_path=s.ctx.cfg.paths.data / "logs" / "freeze_trace.log"))
+    # Bot 4.27.1 : tâche sans fin, annulée à l'arrêt (sinon « Task was destroyed but it is pending! » à chaque redémarrage)
+    app.bot_data["lag_task"] = app.create_task(loop_lag_watch(freeze_path=s.ctx.cfg.paths.data / "logs" / "freeze_trace.log"))
+
+
+async def post_shutdown(app: Application) -> None:
+    """Annule les tâches de fond sans fin avant la fermeture de la boucle."""
+    t = app.bot_data.pop("lag_task", None)
+    if t is not None and not t.done():
+        t.cancel()
+        try:
+            await t
+        except (asyncio.CancelledError, Exception):
+            pass
 
 
 def build_application(cfg: Config, ctx_factory) -> Application:
     """ctx_factory() → Ctx. Crée l'application, les services et enregistre handlers et tâches."""
     tz = ZoneInfo(cfg.reports.timezone)
     app = (ApplicationBuilder().token(cfg.token).defaults(Defaults(tzinfo=tz)).post_init(post_init)
+           .post_shutdown(post_shutdown)
            .connect_timeout(20).read_timeout(30).write_timeout(30)              # réseau du VPS parfois lent
            .connection_pool_size(8).pool_timeout(20)                            # plusieurs envois en parallèle :
            .build())                                                            # un bouton n'attend plus les éditions du panneau

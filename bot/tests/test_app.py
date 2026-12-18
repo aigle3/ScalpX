@@ -125,3 +125,25 @@ def test_evenement_telegram_recu_deux_fois_traite_une_seule_fois():
     for i in range(600):
         botapp.seen_before(5000 + i)
     assert not botapp.seen_before(1001)                                 # mémoire bornée (500 derniers)
+
+
+@pytest.mark.asyncio
+async def test_arret_annule_la_tache_de_fond_et_reseau_en_avertissement(caplog):
+    """Bot 4.27.1 : la surveillance de la boucle est annulée à l'arrêt (plus de « Task was destroyed but it is
+    pending! ») ; une coupure réseau Telegram est un avertissement, pas une « erreur non gérée »."""
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+
+    from telegram.error import NetworkError
+
+    from bot import app as botapp
+    t = asyncio.get_running_loop().create_task(asyncio.sleep(3600))
+    fake = SimpleNamespace(bot_data={"lag_task": t})
+    await botapp.post_shutdown(fake)
+    assert t.cancelled() and "lag_task" not in fake.bot_data
+    await botapp.post_shutdown(fake)                                   # deuxième appel : rien à faire
+    with caplog.at_level(logging.WARNING):
+        await botapp.h_error(None, SimpleNamespace(error=NetworkError("httpx.ConnectError")))
+    rec = [r for r in caplog.records if "Telegram injoignable" in r.getMessage()]
+    assert rec and rec[0].levelno == logging.WARNING
