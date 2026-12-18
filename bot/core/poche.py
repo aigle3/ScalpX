@@ -27,7 +27,8 @@ def lire(db) -> dict:
         d = {}
     mv = [m for m in d.get("mouvements", []) if isinstance(m, dict) and {"ts", "montant"} <= set(m)]
     w = d.get("wallet") if isinstance(d.get("wallet"), dict) and {"ts", "montant"} <= set(d.get("wallet")) else None
-    return {"mouvements": sorted(mv, key=lambda m: m["ts"]), "wallet": w, "dernier": d.get("dernier")}
+    return {"mouvements": sorted(mv, key=lambda m: m["ts"]), "wallet": w, "dernier": d.get("dernier"),
+            "cent": d.get("cent")}                    # comptes cent : None = selon la devise (USC, EUC…), True / False
 
 
 def _ecrire(db, d: dict) -> None:
@@ -106,6 +107,26 @@ def annuler(db) -> str:
     d["dernier"] = None
     _ecrire(db, d)
     return msg
+
+
+def regler_cent(db, valeur: bool | None) -> None:
+    d = lire(db)
+    d["cent"] = valeur
+    _ecrire(db, d)
+
+
+def est_cent(d: dict, devise: str) -> bool:
+    """Comptes cent (montants en centimes) : réglage, sinon devise en « …C » (USC, EUC, GBC…)."""
+    if d.get("cent") is not None:
+        return bool(d["cent"])
+    dv = (devise or "").upper()
+    return len(dv) == 3 and dv.endswith("C") and dv not in ("BTC",)
+
+
+def devise_reelle(devise: str) -> str:
+    """USC → USD, EUC → EUR ; sinon inchangée."""
+    dv = (devise or "EUR").upper()
+    return {"USC": "USD", "EUC": "EUR", "GBC": "GBP"}.get(dv, dv)
 
 
 def configure(d: dict) -> bool:

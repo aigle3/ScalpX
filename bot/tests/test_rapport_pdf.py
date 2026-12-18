@@ -276,3 +276,40 @@ def test_rapport_avec_poche(tmp_path):
     assert k["gain_total"] == pytest.approx(k["total"] - 30) and k["multiple"] == pytest.approx(k["total"] / 30)
     pytest.importorskip("reportlab")
     assert rapport_pdf.generer(data)[:5] == b"%PDF-"
+
+
+def test_comptes_cent_et_rapprochement(tmp_path):
+    """Comptes cent : tout ce qui vient des comptes MT5 est divisé par 100 ; la poche reste en vrais euros ;
+    le rapprochement du wallet tombe juste grâce à la ligne « autres entrées / sorties »."""
+    from core import poche, rapport_pdf
+    now = time.time()
+    db, views = _scenario(tmp_path, now)
+    brut = rd.collecter(db, views, int(now - 30 * DAY), int(now), "Europe/Paris", "Martin")
+    poche.ajouter(db, [(int(now - 40 * DAY), 10.0), (int(now - 39 * DAY), 10.0), (int(now - 35 * DAY), 10.0)], 1)
+    poche.regler_wallet(db, 41.70, now)
+    poche.regler_cent(db, True)
+    data = rd.collecter(db, views, int(now - 30 * DAY), int(now), "Europe/Paris", "Martin")
+    assert data["cent"] is True
+    assert data["comptes"][0]["solde_fin"] == pytest.approx(brut["comptes"][0]["solde_fin"] / 100)
+    assert data["courbe"][-1][1] == pytest.approx(brut["courbe"][-1][1] / 100)
+    assert data["params"][-1]["seuil_max"] == pytest.approx(10.0)                   # 1000 cents = 10 €
+    k, kb = rapport_pdf.calculer(data), rapport_pdf.calculer(brut)
+    assert k["resultat"] == pytest.approx(kb["resultat"] / 100, abs=0.01)
+    p = data["poche"]
+    assert p["net"] == 30 and k["total"] == pytest.approx(k["cap_fin"] + 41.70)
+    assert p["net"] + p["retraits_comptes"] - p["depots_comptes"] - p["soldes_ajout"] + p["autres"] == pytest.approx(41.70)
+    assert p["retraits_comptes"] == pytest.approx((700 + 234) / 100)
+    # rapport sur une partie de la période : le rapprochement porte quand même sur tout l'historique suivi
+    part = rd.collecter(db, views, int(now - 5 * DAY), int(now), "Europe/Paris", "Martin")
+    assert part["poche"]["retraits_comptes"] == pytest.approx(p["retraits_comptes"])
+    assert part["poche"]["autres"] == pytest.approx(p["autres"], abs=0.02)
+    pytest.importorskip("reportlab")
+    assert rapport_pdf.generer(data)[:5] == b"%PDF-"
+
+
+def test_detection_cent():
+    from core import poche
+    assert poche.est_cent({"cent": None}, "USC") and poche.est_cent({"cent": None}, "EUC")
+    assert not poche.est_cent({"cent": None}, "EUR") and poche.est_cent({"cent": True}, "EUR")
+    assert not poche.est_cent({"cent": False}, "USC")
+    assert poche.devise_reelle("USC") == "USD" and poche.devise_reelle("EUR") == "EUR"

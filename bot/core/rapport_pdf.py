@@ -34,7 +34,7 @@ except ImportError:                        # pragma: no cover
 
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 SYMBOLES = {"EUR": "€", "USD": "$", "GBP": "£", "CHF": "CHF", "JPY": "¥"}
-NATURE = {"apport": "Nouveau compte (apport)", "depot": "Rechargement", "recharge_vide": "Rechargement après compte vidé",
+NATURE = {"apport": "Solde présent à l'ajout du compte", "depot": "Rechargement", "recharge_vide": "Rechargement après compte vidé",
           "correction": "Correction solde négatif (courtier)", "retrait": "Retrait", "sortie": "Compte supprimé",
           "transfert_out": "Transfert interne →", "transfert_in": "Transfert interne ←"}
 PARAMS_MAX = 20                            # lignes d'historique des réglages affichées
@@ -67,10 +67,18 @@ def eur(v, signe=False):
 
 
 def eur0(v, signe=False):
+    """Montant court : sans centimes au-delà de 1000 (comptes cent convertis : petits montants gardés précis)."""
+    if abs(v) < 1000:
+        return eur(v, signe and v != 0)
     s = f"{abs(v):,.0f}".replace(",", " ") + " " + _CUR
-    if v < 0 and round(abs(v)) > 0:
+    if v < 0:
         return "−" + s
     return ("+" + s) if signe and v > 0 else s
+
+
+def _axe(v, _=None):
+    d = 2 if abs(v) < 10 and v != int(v) else (1 if abs(v) < 100 and v != int(v) else 0)
+    return f"{v:,.{d}f}".replace(",", " ").replace(".", ",") + " " + _CUR
 
 
 def pct(v, signe=True):
@@ -205,7 +213,9 @@ def calculer(data):
     k["poche"] = p
     if p:
         k["total"] = k["cap_fin"] + p["wallet"]
+        k["total_eq"] = k["eq_fin"] + p["wallet"]                 # positions ouvertes comprises
         k["gain_total"] = k["total"] - p["net"]
+        k["gain_total_eq"] = k["total_eq"] - p["net"]
         k["multiple"] = k["total"] / p["net"] if p["net"] > 0 else None
     return k
 
@@ -227,7 +237,7 @@ def _axes(ax):
     ax.tick_params(colors=TH["fg"], labelsize=7, length=0)
     ax.grid(axis="y", color=TH["grid"], lw=0.6)
     ax.set_axisbelow(True)
-    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}".replace(",", " ") + " " + _CUR))
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(_axe))
 
 
 def _xdates(ax, n_jours):
@@ -264,7 +274,7 @@ def graph_capital(data, k, w, h):
     for p in k["params"][1:]:
         if data["debut"] < p["date"] <= data["fin"]:
             ax.axvline(p["date"], color=TH["warn"], lw=0.9, ls=":")
-            ax.text(p["date"], top, f" max {p['seuil_max']:.0f} {_CUR}", color=TH["warn"], fontsize=6, va="top")
+            ax.text(p["date"], top, f" max {eur0(p['seuil_max'])}", color=TH["warn"], fontsize=6, va="top")
     ajouts = Counter(cp["date_ajout"].date() for cp in data["comptes"]
                      if cp.get("date_ajout") and data["debut"] < cp["date_ajout"] <= data["fin"])
     for d, n in ajouts.items():
@@ -378,7 +388,7 @@ def graph_barres_comptes(data, w, h):
     ax.tick_params(colors=TH["fg"], labelsize=7 if len(cs) <= 30 else 5, length=0)
     ax.grid(axis="x", color=TH["grid"], lw=0.6)
     ax.set_axisbelow(True)
-    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f"{x:,.0f}".replace(",", " ") + " " + _CUR))
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(_axe))
     fig.tight_layout(pad=0.3)
     return _png(fig)
 
@@ -499,8 +509,9 @@ def entete(c, W, H, data, k, titre, m):
     txt(c, m, H - 34, "SCALPX", 13, "FB", TH["c1"])
     txt(c, m + 62, H - 34, titre, 13, "F", TH["fg_fort"])
     txt(c, W - m, H - 30, periode_txt(data, k), 8, "FB", TH["fg_fort"], "r")
-    seuils = (f"seuils actuels {k['smin']:.0f} → {k['smax']:.0f} {_CUR}" if k["smax"] > 0 else "seuils inconnus")
-    txt(c, W - m, H - 41, f"{k['nb_comptes']} comptes · preset {k['params'][-1]['preset']} · {seuils}", 6.5, "F", TH["fg"], "r")
+    seuils = (f"seuils actuels {eur0(k['smin'])} → {eur0(k['smax'])}" if k["smax"] > 0 else "seuils inconnus")
+    cent = " · comptes cent : montants en vrais euros (÷ 100)" if data.get("cent") else ""
+    txt(c, W - m, H - 41, f"{k['nb_comptes']} comptes · preset {k['params'][-1]['preset']} · {seuils}{cent}", 6.5, "F", TH["fg"], "r")
     line(c, m, H - 50, W - m, H - 50, TH["border"], 0.8)
 
 
@@ -513,7 +524,7 @@ def pied(c, W, page, total, m):
 def passage(c, x, y, w, k, data, lh=13.2):
     s = k["som"]
     rows = [(f"Capital au {dfr(data['debut'])}", eur(k["cap_debut"]), TH["fg_fort"]),
-            ("+ Apports (comptes ajoutés)", eur(s["apport"], True), TH["gold"]),
+            ("+ Soldes présents à l'ajout des comptes", eur(s["apport"], True), TH["gold"]),
             ("+ Rechargements volontaires", eur(s["depot"], True), TH["pos"]),
             ("+ Rechargements après compte vidé", eur(s["recharge_vide"], True), TH["warn"])]
     if s["correction"]:
@@ -550,7 +561,7 @@ def lignes_comptes(data):
                       str(vid) if vid else "—", eur0(x.get("dd_eur", 0))],
                      [sc, None, TH["gold"] if aj != "—" else TH["fg"], None, None, None, None,
                       couleur(lat) if abs(lat) >= 0.5 else TH["fg"], couleur(r), None, None,
-                      TH["warn"] if vid else TH["fg"], TH["neg"]]))
+                      TH["warn"] if vid else TH["fg"], TH["neg"] if x.get("dd_eur", 0) < 0 else TH["fg"]]))
     return rows
 
 
@@ -581,13 +592,13 @@ def lignes_params(k):
         else:
             d = []
             if p["seuil_max"] != prev["seuil_max"]:
-                d.append(f"max {prev['seuil_max']:.0f} → {p['seuil_max']:.0f} {_CUR}")
+                d.append(f"max {eur0(prev['seuil_max'])} → {eur0(p['seuil_max'])}")
             if p["seuil_min"] != prev["seuil_min"]:
-                d.append(f"min {prev['seuil_min']:.0f} → {p['seuil_min']:.0f} {_CUR}")
+                d.append(f"min {eur0(prev['seuil_min'])} → {eur0(p['seuil_min'])}")
             if p["preset"] != prev["preset"]:
                 d.append(f"preset {prev['preset']} → {p['preset']}")
             ch = " · ".join(d) or "—"
-        rows.append(([dfr(p["date"], True), f"{p['seuil_min']:.0f} {_CUR}", f"{p['seuil_max']:.0f} {_CUR}", p["preset"], ch],
+        rows.append(([dfr(p["date"], True), eur0(p["seuil_min"]), eur0(p["seuil_max"]), p["preset"], ch],
                      [None, TH["neg"], TH["warn"], None, TH["fg_fort"]]))
         prev = p
     return rows
@@ -692,8 +703,11 @@ def rapport(data, k, flux):
                                                                         couleur(k["gain_total"]))]
             colw = (cw - 24) / len(cells)
             for i, (lb, v, col) in enumerate(cells):
-                txt(c, m + 12 + i * colw, gy - hp + 22, v, 8.6, "FB", col)
-                txt(c, m + 12 + i * colw, gy - hp + 10, lb, 6, "F", TH["fg"])
+                txt(c, m + 12 + i * colw, gy - hp + 24, v, 8.6, "FB", col)
+                txt(c, m + 12 + i * colw, gy - hp + 13, lb, 6, "F", TH["fg"])
+            if abs(k["latent"]) >= 0.005:
+                txt(c, W - m - 12, gy - hp + 4, f"positions ouvertes comprises : total {eur(k['total_eq'])} · gain "
+                    f"{eur(k['gain_total_eq'], True)}", 5.8, "F", TH["fg"], "r")
         else:
             txt(c, m + 12, gy - hp + 20, "Non renseigné : Telegram → Rapports → Rapport PDF → Ma poche et wallet (dépôts par carte, "
                 "retraits vers ta banque, solde du wallet).", 6.8, "F", TH["warn"])
@@ -764,6 +778,24 @@ def rapport(data, k, flux):
         entete(c, W, H, data, k, "Risques", m)
         y = H - 62
         s = k["som"]
+        pk = k["poche"]
+        if pk and pk.get("autres") is not None:
+            hr = 112
+            carte(c, m, y - hr, cw, hr, "Rapprochement du wallet (tout l'historique suivi)")
+            rl = [("Mis de ta poche − retiré vers ta banque", eur(pk["net"]), TH["fg_fort"]),
+                  ("+ Retraits des comptes vers le wallet", eur(pk["retraits_comptes"], True), TH["pos"]),
+                  ("− Dépôts du wallet vers les comptes", eur(-pk["depots_comptes"]), TH["neg"]),
+                  ("− Soldes déjà présents à l'ajout des comptes (placés avant le suivi)", eur(-pk["soldes_ajout"]), TH["gold"]),
+                  ("± Autres entrées / sorties du wallet (gains d'avant le suivi, remises, bonus, frais…)",
+                   eur(pk["autres"], True), TH["warn"])]
+            for i, (lb, v, col) in enumerate(rl):
+                txt(c, m + 14, y - 34 - i * 12.5, lb, 7.2, "F", TH["fg"])
+                txt(c, W - m - 14, y - 34 - i * 12.5, v, 7.4, "FB", col, "r")
+            yy = y - 34 - len(rl) * 12.5
+            line(c, m + 14, yy + 9, W - m - 14, yy + 9, TH["fg"], 0.6)
+            txt(c, m + 14, yy, "= Wallet" + (f" au {pk['wallet_date']:%d/%m/%Y}" if pk.get("wallet_date") else ""), 7.8, "FB", TH["fg_fort"])
+            txt(c, W - m - 14, yy, eur(pk["wallet"]), 7.8, "FB", TH["fg_fort"], "r")
+            y -= hr + 8
         hs = 120
         carte(c, m, y - hs, cw, hs, "Comptes vidés (stop-out)")
         jour = f"{k['vid_jour'][1]} le {dfr(k['vid_jour'][0])}" if k["vid_jour"] else "—"
@@ -777,7 +809,7 @@ def rapport(data, k, flux):
             txt(c, m + 14, y - 36 - i * 13.5, lb, 7.5, "F", TH["fg"])
             txt(c, W - m - 14, y - 36 - i * 13.5, v, 7.8, "FB", TH["warn"] if k["vid_nb"] else TH["fg_fort"], "r")
         y -= hs + 8
-        nv = max(0, min(len(vid_rows), 22))
+        nv = max(0, min(len(vid_rows), int((y - 40 - 64 - 60 - 46) / 14)))
         hv = 46 + 14 * max(1, nv) + (12 if len(vid_rows) > nv else 0)
         carte(c, m, y - hv, cw, hv, "Détail des comptes vidés")
         if vid_rows:
@@ -788,7 +820,7 @@ def rapport(data, k, flux):
         else:
             txt(c, m + 14, y - 40, "Aucun compte vidé sur la période.", 7.5, "F", TH["pos"])
         y -= hv + 8
-        nt = max(0, min(len(tr_rows), int((y - 40 - 150) / 14)))
+        nt = max(0, min(len(tr_rows), int((y - 40 - 64 - 46) / 14)))
         ht = 46 + 14 * max(1, nt)
         carte(c, m, y - ht, cw, ht, f"Transferts internes détectés ({len(tr_rows)})")
         if tr_rows:

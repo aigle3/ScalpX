@@ -252,7 +252,7 @@ def _hors_mouvements(pts: list, ts_mv: list[int], marge: int = 180) -> list:
 
 
 # ------------------------------------------------------------------ collecte
-def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset: str = "") -> dict:
+def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset: str = "", avec_poche: bool = True) -> dict:
     """Prépare `data` pour core.rapport_pdf.generer (période since → now, secondes Unix)."""
     try:
         from zoneinfo import ZoneInfo
@@ -392,15 +392,52 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
             if i >= 0:
                 tb, te, tpb, tpe = tb + bs[i], te + es[i], tpb + pbs[i], tpe + pes[i]
         courbe.append((dt(t), round(tb, 2), round(te, 2), round(tpb, 2), round(tpe, 2)))
-    from core import poche                            # 👛 argent de la poche de l'utilisateur et wallet du courtier
-    pd = poche.lire(db)
-    bilan_poche = None
-    if poche.configure(pd):
-        bilan_poche = poche.bilan(pd, now)
-        bilan_poche["wallet_date"] = dt(bilan_poche["wallet_ts"]) if bilan_poche["wallet_ts"] else None
-        bilan_poche["periode"] = round(sum(m["montant"] for m in pd["mouvements"] if since <= m["ts"] <= now), 2)
-    return dict(poche=bilan_poche, debut=dt(since), fin=dt(now), debut_demande=dt(demande) if since != demande else None,
+    data = dict(debut=dt(since), fin=dt(now), debut_demande=dt(demande) if since != demande else None,
                 devise=devise, params=params_periode(db, since, views, preset, dt),
                 courbe=courbe, mouvements=sorted(mouvements, key=lambda m: m["date"]), comptes=comptes,
                 vidages=sorted(vidages, key=lambda v: v["date"]), symboles=dict(symboles),
-                objectifs_lances=sum(c["lances"] for c in comptes))
+                objectifs_lances=sum(c["lances"] for c in comptes), poche=None, cent=False)
+
+    from core import poche                            # 👛 argent de la poche de l'utilisateur et wallet du courtier
+    pd = poche.lire(db)
+    if poche.est_cent(pd, devise):                    # comptes cent : tous les montants MT5 en vrais euros (÷ 100)
+        echelle(data, 0.01)
+        data["cent"] = True
+        data["devise"] = poche.devise_reelle(devise)
+    if avec_poche and poche.configure(pd):
+        b = poche.bilan(pd, now)
+        b["wallet_date"] = dt(b["wallet_ts"]) if b["wallet_ts"] else None
+        b["periode"] = round(sum(m["montant"] for m in pd["mouvements"] if since <= m["ts"] <= now), 2)
+        # rapprochement du wallet : sur TOUT l'historique suivi (pas seulement la période du rapport)
+        tout = data
+        debut_suivi = db.first_balance_between(0, now)
+        if debut_suivi is not None and since > debut_suivi + DAY:
+            tout = collecter(db, views, debut_suivi, now, tz, preset, avec_poche=False)
+        som = Counter()
+        for m in tout["mouvements"]:
+            som[m["type"]] += m["montant"]
+        b["retraits_comptes"] = round(som["retrait"] + som["sortie"] + som["transfert_out"], 2)
+        b["depots_comptes"] = round(som["depot"] + som["recharge_vide"] + som["transfert_in"], 2)
+        b["soldes_ajout"] = round(som["apport"] + tout["courbe"][0][1], 2)      # présents au début du suivi ou à l'ajout
+        if b["wallet_ts"]:
+            attendu = b["net"] + b["retraits_comptes"] - b["depots_comptes"] - b["soldes_ajout"]
+            b["autres"] = round(b["wallet"] - attendu, 2)
+        else:
+            b["autres"] = None
+        data["poche"] = b
+    return data
+
+
+def echelle(data: dict, f: float) -> None:
+    """Comptes cent : multiplie par f tous les montants venant des comptes MT5 (pas ceux de la poche)."""
+    data["courbe"] = [(x[0], *[round(v * f, 4) for v in x[1:]]) for x in data["courbe"]]
+    for m in data["mouvements"]:
+        m["montant"] = round(m["montant"] * f, 4)
+    for v in data["vidages"]:
+        v["perte"] = round(v["perte"] * f, 4)
+    for p in data["params"]:
+        p["seuil_min"], p["seuil_max"] = p["seuil_min"] * f, p["seuil_max"] * f
+    for c in data["comptes"]:
+        for key in ("solde_debut", "solde_fin", "equite_fin", "depots", "retraits", "dd_eur"):
+            c[key] = round(c[key] * f, 4)
+        c["courbe"] = [(t, v * f) for t, v in c["courbe"]]

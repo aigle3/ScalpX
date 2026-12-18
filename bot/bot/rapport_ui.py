@@ -81,7 +81,7 @@ async def on_cb(router, p: list[str], message_id: int = 0) -> str:
         router.awaiting_pdf = "date"
         await router.sender.send(router.chat_id, "📅 Envoie la <b>date de début</b> : JJ/MM/AAAA (ou JJ/MM).", None, True)
         return ""
-    if sub in ("poche", "pdep", "pret", "pwal", "pund"):
+    if sub in ("poche", "pdep", "pret", "pwal", "pund", "pcent"):
         return await poche_cb(router, sub)
     if sub in ("m", "y"):
         since = debut_du_mois(now, _tz(router), annee=sub == "y")
@@ -163,8 +163,8 @@ def poche_texte(router) -> str:
     b = poche.bilan(d, time.time())
     tz = _tz(router)
     lignes = ["👛 <b>Ta poche et le wallet</b>",
-              "Ce qui sort vraiment de ta poche (carte, virement) ou revient sur ta banque. Les dépôts et retraits des "
-              "comptes MT5 passent par le wallet du courtier : ce n'est que de l'argent qui circule.", ""]
+              "Ce qui sort vraiment de ta poche (carte, virement) ou revient sur ta banque, en <b>vrais euros</b>. Les "
+              "dépôts et retraits des comptes MT5 passent par le wallet du courtier : ce n'est que de l'argent qui circule.", ""]
     for m in d["mouvements"][-12:]:
         when = datetime.fromtimestamp(m["ts"], tz).strftime("%d/%m/%Y %H:%M")
         lignes.append(f"{'➕' if m['montant'] > 0 else '➖'} {when} : {abs(m['montant']):.2f}")
@@ -175,12 +175,18 @@ def poche_texte(router) -> str:
     lignes += ["", f"Mis de ta poche : <b>{b['depots']:.2f}</b> · retiré vers ta banque : <b>{b['retraits']:.2f}</b>",
                "Wallet : " + (f"<b>{b['wallet']:.2f}</b> (au {datetime.fromtimestamp(b['wallet_ts'], tz):%d/%m %H:%M})"
                               if b["wallet_ts"] else "non renseigné")]
+    cent = d.get("cent")
+    devise = next((v.st.devise for v in router.ctx.views() if v.st and v.st.devise), "")
+    auto = poche.est_cent({"cent": None}, devise)
+    lignes.append("🪙 Comptes cent (montants MT5 en centimes, ÷ 100 dans le rapport) : <b>"
+                  + ("oui" if cent else "non" if cent is False else f"auto ({'oui' if auto else 'non'} pour {devise or '?'})") + "</b>")
     return "\n".join(lignes)
 
 
 def _poche_kb():
     return [[("➕ Dépôt de ma poche", "pdf:pdep"), ("➖ Retrait vers ma banque", "pdf:pret")],
             [("👛 Solde du wallet", "pdf:pwal"), ("↩️ Annuler la dernière saisie", "pdf:pund")],
+            [("🪙 Comptes cent : changer", "pdf:pcent")],
             [("✖ Fermer", "pdf:close")]]
 
 
@@ -192,6 +198,11 @@ async def poche_cb(router, sub: str) -> str:
                                  + poche_texte(router), _poche_kb(), True)
         return ""
     if sub == "poche":
+        await router.sender.send(router.chat_id, poche_texte(router), _poche_kb(), True)
+        return ""
+    if sub == "pcent":                                     # auto → oui → non → auto
+        cur = poche.lire(router.ctx.db).get("cent")
+        poche.regler_cent(router.ctx.db, True if cur is None else (False if cur else None))
         await router.sender.send(router.chat_id, poche_texte(router), _poche_kb(), True)
         return ""
     router.awaiting_pdf = {"pdep": "dep", "pret": "ret", "pwal": "wal"}[sub]
