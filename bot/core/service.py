@@ -142,7 +142,10 @@ class Monitor:
             self._check_capital(inst, st)
         if st.version and st.version != inst.ea_version:
             self.db.set_version(inst.id, st.version, "heartbeat")
-        if now - self._last_sample.get(inst.id, 0) >= 60 and st.age_s(now) < self.cfg.timing.heartbeat_stale_s * 4:
+        # Bot 4.27.0 : terminal déconnecté du courtier qui annonce un solde et une équité à 0 : lecture fausse, pas notée
+        # (sinon « compte vidé » d'une minute dans l'historique et les rapports)
+        bad_zero = not st.connecte and abs(st.solde) < 1e-9 and abs(st.equity) < 1e-9
+        if not bad_zero and now - self._last_sample.get(inst.id, 0) >= 60 and st.age_s(now) < self.cfg.timing.heartbeat_stale_s * 4:
             self._last_sample[inst.id] = now
             self.db.add_balance(inst.id, st.solde, st.equity, st.flottant_ea, st.cycle, st.etat, int(now))
 

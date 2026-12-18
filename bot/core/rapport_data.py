@@ -3,7 +3,8 @@
 - Soldes ET équité : table balances (1 point/min/compte pendant 120 j, puis 1 point/15 min jusqu'à MAX_JOURS j).
 - Période : commence au premier solde connu si la date demandée est plus ancienne (pas de mois vides).
 - Mouvements (événements CASHFLOW de l'EA, montant signé et solde après mouvement dans le texte), classés en :
-    apport          capital de départ d'un compte ajouté pendant la période
+    initial         solde d'un compte déjà présent le premier jour du suivi (placé avant le suivi)
+    apport          dépôt initial d'un compte ouvert ensuite (financé depuis le wallet)
     depot           rechargement volontaire (compte non vide)
     recharge_vide   rechargement d'un compte vidé (solde ≤ 1 avant le dépôt)
     correction      remise à zéro d'un solde négatif par le courtier (pas l'argent de l'utilisateur)
@@ -40,9 +41,9 @@ CORRECTION_MAX = 10.0               # sans solde dans le texte : petit dépôt s
 TRANSFERT_S = 1800                  # retrait puis dépôt sur un autre compte dans les 30 min…
 TRANSFERT_TOL = 2.0                 # … du même montant (à 2 € ou 1 % près)
 
-SIGNE = {"apport": 1, "depot": 1, "recharge_vide": 1, "correction": 1, "transfert_in": 1,
+SIGNE = {"initial": 1, "apport": 1, "depot": 1, "recharge_vide": 1, "correction": 1, "transfert_in": 1,
          "retrait": -1, "sortie": -1, "transfert_out": -1}
-ENGAGE = ("apport", "depot", "recharge_vide", "retrait", "sortie")   # argent de l'utilisateur (hors courtier, hors transferts)
+ENGAGE = ("initial", "apport", "depot", "recharge_vide", "retrait", "sortie")   # argent de l'utilisateur (hors courtier, hors transferts)
 
 
 # ------------------------------------------------------------------ historique des réglages
@@ -265,6 +266,7 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
 
     since, now = int(since), int(now)
     demande = since
+    debut_suivi = db.first_balance_between(0, now)          # premier jour du suivi : soldes déjà présents « initial »
     first = db.first_balance_between(since, now)
     if first is not None and first > since + DAY:                         # activité plus récente que la date demandée
         since = int(datetime.fromtimestamp(first, z).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
@@ -307,7 +309,8 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         if added:
             t0, b0, _ = pts[0]
             a.update(debut=0.0, t_first=t0, date_ajout=dt(t0))
-            a["mv"].append(dict(ts=t0, type="apport", montant=round(b0, 2)))
+            initial = debut_suivi is not None and t0 < debut_suivi + DAY
+            a["mv"].append(dict(ts=t0, type="initial" if initial else "apport", montant=round(b0, 2)))
         else:
             debut = float(start) if start is not None else pts[0][1]
             pts.insert(0, (since, debut, debut))
@@ -410,20 +413,29 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         b["periode"] = round(sum(m["montant"] for m in pd["mouvements"] if since <= m["ts"] <= now), 2)
         # rapprochement du wallet : sur TOUT l'historique suivi (pas seulement la période du rapport)
         tout = data
-        debut_suivi = db.first_balance_between(0, now)
         if debut_suivi is not None and since > debut_suivi + DAY:
             tout = collecter(db, views, debut_suivi, now, tz, preset, avec_poche=False)
         som = Counter()
         for m in tout["mouvements"]:
             som[m["type"]] += m["montant"]
-        b["retraits_comptes"] = round(som["retrait"] + som["sortie"] + som["transfert_out"], 2)
-        b["depots_comptes"] = round(som["depot"] + som["recharge_vide"] + som["transfert_in"], 2)
-        b["soldes_ajout"] = round(som["apport"] + tout["courbe"][0][1], 2)      # présents au début du suivi ou à l'ajout
-        if b["wallet_ts"]:
-            attendu = b["net"] + b["retraits_comptes"] - b["depots_comptes"] - b["soldes_ajout"]
-            b["autres"] = round(b["wallet"] - attendu, 2)
-        else:
-            b["autres"] = None
+        # O : retraits des comptes vers le wallet · E : dépôts du wallet vers les comptes (rechargements, comptes
+        # ouverts ensuite) · K : corrections du courtier · S0 : soldes déjà présents au début du suivi
+        # P0 : ta poche avant le début du suivi (supposée placée sur les comptes de départ)
+        O = som["retrait"] + som["sortie"] + som["transfert_out"]
+        E = som["depot"] + som["recharge_vide"] + som["transfert_in"] + som["apport"]
+        K = som["correction"]
+        S0 = tout["courbe"][0][1] + som["initial"]
+        C = tout["courbe"][-1][1]
+        P0 = 0.0
+        if debut_suivi is not None:
+            P0 = sum(m["montant"] for m in pd["mouvements"] if m["ts"] < debut_suivi + DAY)
+        b.update(retraits_comptes=round(O, 2), depots_comptes=round(E, 2), corrections=round(K, 2),
+                 soldes_debut_suivi=round(S0, 2), poche_avant_suivi=round(P0, 2),
+                 debut_suivi=dt(debut_suivi) if debut_suivi is not None else None,
+                 trading_suivi=round(C - S0 - E - K + O, 2),                  # résultat de tout l'historique suivi
+                 avant_suivi=round(S0 - P0, 2))                               # gain fait avant le suivi (estimé)
+        # autres entrées / sorties du wallet : ce qui manque pour que le wallet saisi tombe juste
+        b["autres"] = round(b["wallet"] - (b["net"] - P0 + O - E), 2) if b["wallet_ts"] else None
         data["poche"] = b
     return data
 

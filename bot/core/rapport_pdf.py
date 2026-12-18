@@ -34,7 +34,7 @@ except ImportError:                        # pragma: no cover
 
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 SYMBOLES = {"EUR": "€", "USD": "$", "GBP": "£", "CHF": "CHF", "JPY": "¥"}
-NATURE = {"apport": "Solde présent à l'ajout du compte", "depot": "Rechargement", "recharge_vide": "Rechargement après compte vidé",
+NATURE = {"initial": "Solde déjà présent au début du suivi", "apport": "Compte ouvert (dépôt initial)", "depot": "Rechargement", "recharge_vide": "Rechargement après compte vidé",
           "correction": "Correction solde négatif (courtier)", "retrait": "Retrait", "sortie": "Compte supprimé",
           "transfert_out": "Transfert interne →", "transfert_in": "Transfert interne ←"}
 PARAMS_MAX = 20                            # lignes d'historique des réglages affichées
@@ -521,14 +521,16 @@ def pied(c, W, page, total, m):
     txt(c, W - m, 19, f"{page} / {total}", 6.5, "F", TH["fg"], "r")
 
 
-def passage(c, x, y, w, k, data, lh=13.2):
+def passage(c, x, y, w, k, data, lh=12.2):
     s = k["som"]
-    rows = [(f"Capital au {dfr(data['debut'])}", eur(k["cap_debut"]), TH["fg_fort"]),
-            ("+ Soldes présents à l'ajout des comptes", eur(s["apport"], True), TH["gold"]),
-            ("+ Rechargements volontaires", eur(s["depot"], True), TH["pos"]),
-            ("+ Rechargements après compte vidé", eur(s["recharge_vide"], True), TH["warn"])]
-    if s["correction"]:
-        rows.append(("+ Corrections solde négatif (courtier)", eur(s["correction"], True), TH["warn"]))
+    rows = [(f"Capital au {dfr(data['debut'])}", eur(k["cap_debut"]), TH["fg_fort"])]
+    for typ, lb, col in (("initial", "+ Soldes déjà présents au début du suivi", TH["gold"]),
+                         ("apport", "+ Comptes ouverts ensuite (dépôt initial)", TH["gold"]),
+                         ("depot", "+ Rechargements volontaires", TH["pos"]),
+                         ("recharge_vide", "+ Rechargements après compte vidé", TH["warn"]),
+                         ("correction", "+ Corrections solde négatif (courtier)", TH["warn"])):
+        if s[typ] or typ == "depot":                          # lignes vides masquées (la carte reste lisible)
+            rows.append((lb, eur(s[typ], True), col))
     rows.append(("− Retraits" + (" et comptes supprimés" if s["sortie"] else ""), eur(-(s["retrait"] + s["sortie"])), TH["neg"]))
     ecart = s["transfert_in"] - s["transfert_out"]
     if s["transfert_out"]:
@@ -648,27 +650,27 @@ def rapport(data, k, flux):
     def p_synthese(c, no, n):
         fond(c, W, H)
         entete(c, W, H, data, k, "Rapport consolidé", m)
-        y0 = H - 210
+        y0 = H - 222
         hw = cw * 0.40
-        carte(c, m, y0, hw, 148)
-        txt(c, m + 14, y0 + 126, "RÉSULTAT NET DE LA PÉRIODE", 6.8, "FB", TH["fg"])
-        txt(c, m + 14, y0 + 94, eur(k["resultat"], True), 21, "FB", couleur(k["resultat"]))
+        carte(c, m, y0, hw, 160)
+        txt(c, m + 14, y0 + 138, "RÉSULTAT NET DE LA PÉRIODE", 6.8, "FB", TH["fg"])
+        txt(c, m + 14, y0 + 106, eur(k["resultat"], True), 21, "FB", couleur(k["resultat"]))
         if k["poche"]:
             mult = f" (×{k['multiple']:.1f})".replace(".", ",") if k["multiple"] else ""
-            txt(c, m + 14, y0 + 74, f"Depuis le début : {eur(k['gain_total'], True)}", 7.8, "FB", couleur(k["gain_total"]))
-            txt(c, m + 14, y0 + 63, f"pour {eur(k['poche']['net'])} sortis de ta poche{mult}", 7, "F", TH["fg"])
+            txt(c, m + 14, y0 + 86, f"Depuis le début : {eur(k['gain_total'], True)}", 7.8, "FB", couleur(k["gain_total"]))
+            txt(c, m + 14, y0 + 75, f"pour {eur(k['poche']['net'])} sortis de ta poche{mult}", 7, "F", TH["fg"])
         elif k["rendement"] is not None:
-            txt(c, m + 14, y0 + 74, f"{pct(k['rendement'])} de l'argent placé sur les comptes", 7.8, "F", TH["fg_fort"])
-            txt(c, m + 14, y0 + 63, f"au maximum ({eur0(k['net_max'])} le {k['net_max_date']:%d/%m})", 7, "F", TH["fg"])
-        txt(c, m + 14, y0 + 36, f"Activité sur {k['nb_jours']} jour" + ("s" if k["nb_jours"] > 1 else ""), 7.4, "FB", TH["fg_fort"])
+            txt(c, m + 14, y0 + 86, f"{pct(k['rendement'])} de l'argent placé sur les comptes", 7.8, "F", TH["fg_fort"])
+            txt(c, m + 14, y0 + 75, f"au maximum ({eur0(k['net_max'])} le {k['net_max_date']:%d/%m})", 7, "F", TH["fg"])
+        txt(c, m + 14, y0 + 48, f"Activité sur {k['nb_jours']} jour" + ("s" if k["nb_jours"] > 1 else ""), 7.4, "FB", TH["fg_fort"])
         if data.get("debut_demande"):
-            txt(c, m + 14, y0 + 25, f"(demandé depuis le {data['debut_demande']:%d/%m/%Y},", 6.5, "F", TH["fg"])
-            txt(c, m + 14, y0 + 15, "aucune activité avant)", 6.5, "F", TH["fg"])
+            txt(c, m + 14, y0 + 37, f"(demandé depuis le {data['debut_demande']:%d/%m/%Y},", 6.5, "F", TH["fg"])
+            txt(c, m + 14, y0 + 27, "aucune activité avant)", 6.5, "F", TH["fg"])
         txt(c, m + 14, y0 + 4, f"{k['nb_comptes']} comptes", 6.5, "F", TH["fg"])
         px = m + hw + 10
         pw = W - m - px
-        carte(c, px, y0, pw, 148, "Passage du capital des comptes" + (" (mouvements via le wallet)" if k["poche"] else ""))
-        passage(c, px + 12, y0 + 116, pw - 24, k, data)
+        carte(c, px, y0, pw, 160, "Passage du capital des comptes" + (" (mouvements via le wallet)" if k["poche"] else ""))
+        passage(c, px + 12, y0 + 128, pw - 24, k, data)
 
         pk = k["poche"]
         reste = pk["net"] if pk else k["net_fin"]
@@ -780,21 +782,39 @@ def rapport(data, k, flux):
         s = k["som"]
         pk = k["poche"]
         if pk and pk.get("autres") is not None:
-            hr = 112
-            carte(c, m, y - hr, cw, hr, "Rapprochement du wallet (tout l'historique suivi)")
+            hr = 128
+            hw2 = (cw - 8) / 2
+            ds = f"{pk['debut_suivi']:%d/%m}" if pk.get("debut_suivi") else "début du suivi"
+            carte(c, m, y - hr, hw2, hr, "Rapprochement du wallet")
             rl = [("Mis de ta poche − retiré vers ta banque", eur(pk["net"]), TH["fg_fort"]),
+                  (f"− Dont placé sur les comptes avant le {ds}", eur(-pk["poche_avant_suivi"]), TH["gold"]),
                   ("+ Retraits des comptes vers le wallet", eur(pk["retraits_comptes"], True), TH["pos"]),
-                  ("− Dépôts du wallet vers les comptes", eur(-pk["depots_comptes"]), TH["neg"]),
-                  ("− Soldes déjà présents à l'ajout des comptes (placés avant le suivi)", eur(-pk["soldes_ajout"]), TH["gold"]),
-                  ("± Autres entrées / sorties du wallet (gains d'avant le suivi, remises, bonus, frais…)",
-                   eur(pk["autres"], True), TH["warn"])]
+                  ("− Dépôts vers les comptes (rechargements,", eur(-pk["depots_comptes"]), TH["neg"]),
+                  ("   comptes ouverts ensuite)", "", TH["fg"]),
+                  ("± Autres entrées / sorties du wallet", eur(pk["autres"], True), TH["warn"])]
             for i, (lb, v, col) in enumerate(rl):
-                txt(c, m + 14, y - 34 - i * 12.5, lb, 7.2, "F", TH["fg"])
-                txt(c, W - m - 14, y - 34 - i * 12.5, v, 7.4, "FB", col, "r")
-            yy = y - 34 - len(rl) * 12.5
-            line(c, m + 14, yy + 9, W - m - 14, yy + 9, TH["fg"], 0.6)
-            txt(c, m + 14, yy, "= Wallet" + (f" au {pk['wallet_date']:%d/%m/%Y}" if pk.get("wallet_date") else ""), 7.8, "FB", TH["fg_fort"])
-            txt(c, W - m - 14, yy, eur(pk["wallet"]), 7.8, "FB", TH["fg_fort"], "r")
+                txt(c, m + 12, y - 34 - i * 12, lb, 6.6, "F", TH["fg"])
+                txt(c, m + hw2 - 12, y - 34 - i * 12, v, 6.9, "FB", col, "r")
+            yy = y - 34 - len(rl) * 12
+            line(c, m + 12, yy + 8, m + hw2 - 12, yy + 8, TH["fg"], 0.6)
+            txt(c, m + 12, yy, "= Wallet" + (f" au {pk['wallet_date']:%d/%m}" if pk.get("wallet_date") else ""), 7.2, "FB", TH["fg_fort"])
+            txt(c, m + hw2 - 12, yy, eur(pk["wallet"]), 7.2, "FB", TH["fg_fort"], "r")
+            txt(c, m + 12, y - hr + 6, "Autres : remises, cashback, bonus, intérêts, frais (à vérifier chez le courtier).",
+                5.6, "F", TH["fg"])
+            gx = m + hw2 + 8
+            carte(c, gx, y - hr, hw2, hr, "D'où vient le gain réel")
+            gl = [(f"Trading suivi par ScalpX (depuis le {ds})", pk["trading_suivi"], couleur(pk["trading_suivi"])),
+                  (f"Trading avant le suivi (≈ soldes du {ds} − ta poche)", pk["avant_suivi"], couleur(pk["avant_suivi"])),
+                  ("Corrections de solde négatif (courtier)", pk["corrections"], TH["warn"]),
+                  ("Autres entrées / sorties du wallet", pk["autres"], TH["warn"])]
+            for i, (lb, v, col) in enumerate(gl):
+                txt(c, gx + 12, y - 34 - i * 14, lb, 6.6, "F", TH["fg"])
+                txt(c, gx + hw2 - 12, y - 34 - i * 14, eur(v, True), 7, "FB", col, "r")
+            yy = y - 34 - len(gl) * 14
+            line(c, gx + 12, yy + 9, gx + hw2 - 12, yy + 9, TH["fg"], 0.6)
+            txt(c, gx + 12, yy, "= Gain réel depuis le début", 7.2, "FB", TH["fg_fort"])
+            txt(c, gx + hw2 - 12, yy, eur(k["gain_total"], True), 7.2, "FB", couleur(k["gain_total"]), "r")
+            txt(c, gx + 12, y - hr + 6, "Le trading suivi couvre tout l'historique, pas seulement la période.", 5.6, "F", TH["fg"])
             y -= hr + 8
         hs = 120
         carte(c, m, y - hs, cw, hs, "Comptes vidés (stop-out)")
@@ -838,10 +858,17 @@ def rapport(data, k, flux):
                   f" avec le même preset ({k['params'][-1]['preset']}).")
         else:
             l1 = f"Les {k['nb_comptes']} comptes tradent avec le même preset ({k['params'][-1]['preset']})."
+        expo = []
+        if k["pire_pct"] is not None:
+            expo.append(f"Exposition : {eur(k['cap_fin'])} sur les comptes aujourd'hui ; une journée comme le pire jour "
+                        f"({pct(k['pire_pct'])}) coûterait ≈ {eur(abs(k['pire_pct']) / 100 * k['cap_fin'])}.")
+        if k["poche"]:
+            expo.append(f"À l'abri du marché : le wallet ({eur(k['poche']['wallet'])}). Le reste est exposé tant qu'il reste "
+                        "sur les comptes.")
         for i, l in enumerate([l1, "Un mouvement fort de cet instrument touche tous les comptes en même temps :",
                                "plusieurs comptes peuvent être vidés le même jour (voir ci-dessus).",
                                "Pire jour : " + eur(k["pire_j"][1], True) + f" le {dfr(k['pire_j'][0])}"
-                               + (f" ({pct(k['pire_pct'])} du capital)" if k["pire_pct"] is not None else "") + "."]):
+                               + (f" ({pct(k['pire_pct'])} du capital)" if k["pire_pct"] is not None else "") + "."] + expo):
             if y - 36 - i * 12 < 46:
                 break
             txt(c, m + 14, y - 36 - i * 12, l, 7.4, "F", TH["fg_fort"] if i == 0 else TH["fg"])

@@ -274,6 +274,7 @@ async def test_ping_etat_rapport_export(svc):
     a = seed(ctx_stack(svc), 5, "Demo-Server 1", running=False)
     write_statut(ctx, a.id)
     ctx.db.add_withdrawal(a.id, 378.2, 503.2, 125.0)
+    ctx.db.add_event(a.id, int(time.time()) - 60, "CASHFLOW", 1, "💸 RETRAIT -378.20 EUR\n💼 Balance : 125.00 EUR")
     ctx.db.add_closure500(a.id, "OK", 503.2, 3.2)
     await router.cmd_ping()
     assert "pong" in sender.sent[-1][1]

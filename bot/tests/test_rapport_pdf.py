@@ -87,7 +87,7 @@ def test_mouvements_classes(tmp_path):
     _, data = _data(tmp_path)
     types = sorted(m["type"] for m in data["mouvements"])
     assert types == ["apport", "correction", "depot", "recharge_vide", "recharge_vide", "retrait",
-                     "transfert_in", "transfert_out"]
+                     "transfert_in", "transfert_out"]                    # Gamma, ouvert à J-5 : dépôt initial
     tr = next(m for m in data["mouvements"] if m["type"] == "transfert_out")
     assert tr["compte"] == "Alpha" and tr["autre"] == "Beta" and tr["montant"] == 234
     by = {c["numero"]: c for c in data["comptes"]}
@@ -297,7 +297,10 @@ def test_comptes_cent_et_rapprochement(tmp_path):
     assert k["resultat"] == pytest.approx(kb["resultat"] / 100, abs=0.01)
     p = data["poche"]
     assert p["net"] == 30 and k["total"] == pytest.approx(k["cap_fin"] + 41.70)
-    assert p["net"] + p["retraits_comptes"] - p["depots_comptes"] - p["soldes_ajout"] + p["autres"] == pytest.approx(41.70)
+    assert p["net"] - p["poche_avant_suivi"] + p["retraits_comptes"] - p["depots_comptes"] + p["autres"] == pytest.approx(41.70)
+    # d'où vient le gain : trading suivi + avant le suivi + corrections + autres = gain réel
+    assert (p["trading_suivi"] + p["avant_suivi"] + p["corrections"] + p["autres"]) == pytest.approx(k["gain_total"], abs=0.01)
+    assert p["poche_avant_suivi"] == 30                                   # les 30 € versés avant le suivi
     assert p["retraits_comptes"] == pytest.approx((700 + 234) / 100)
     # rapport sur une partie de la période : le rapprochement porte quand même sur tout l'historique suivi
     part = rd.collecter(db, views, int(now - 5 * DAY), int(now), "Europe/Paris", "Martin")

@@ -108,12 +108,13 @@ def build_report(ctx: Ctx, since: float, now: float | None = None, title: str = 
     won = sum(d["won"] for d in by.values())
     missed = sum(d["missed"] for d in by.values())
     sl = sum(d["sl"] for d in by.values())
-    wd = db.withdrawals_since(since_i)
+    # Bot 4.27.0 : une seule source pour les retraits, les mouvements CASHFLOW de l'EA (comme le rapport PDF)
+    wd = [-_flow(e["text"]) for e in evs if e["type"] == "CASHFLOW" and _flow(e["text"]) < 0]
     out = [head, "",
            f"💼 <b>Capital : {money(tot_now, cur)}</b> · <b>{money(tot_perf, cur, True)}</b>{_pct(tot_perf, tot_start + sum(max(d['flows'], 0.0) for d in by.values()))} en 24 h",
            f"🎯 Objectifs : ✅ {won} atteints sur {launched} · ⌛ <b>{missed} manqués</b>" + (f" · 🚨 {sl} stop loss" if sl else "")]
     if wd:
-        out.append(f"💸 Retiré : {money(sum(w['amount'] for w in wd), cur)} ({len(wd)} cycle(s) 500 terminé(s))")
+        out.append(f"💸 Retiré : {money(sum(wd), cur)} ({len(wd)} retrait(s))")
     out += ["", "<b>Par compte</b> <i>(solde · évolution 24 h · objectifs ✅/lancés)</i>"] + lines
     alerts = []
     n_inc = len(db.incidents_since(since_i)) + sum(1 for e in evs if e["type"] in ("CONNEXION_PERDUE", "CAPITAL_INSUFFISANT"))
