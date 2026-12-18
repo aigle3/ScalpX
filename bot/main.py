@@ -242,6 +242,11 @@ def main() -> int:
     setup_logging(cfg, console)
     log = logging.getLogger("main")
     log.info("démarrage du processus (pid %d)", os.getpid())
+    from core import run_state                                  # Bot 4.28.0 : cause de l'arrêt précédent (dite dans Telegram)
+    prev = run_state.demarrage(cfg.paths.data)
+    if prev:
+        log.info("arrêt précédent : %s", "brutal (état « en cours »)" if prev.get("etat") == "en_cours"
+                 else prev.get("cause", "?"))
     # Bot 3.14.2 : plantage « muet » (le processus disparaît sans erreur dans les journaux, relancé par la surveillance) :
     # une erreur fatale (violation d'accès, abandon, mémoire épuisée…) écrit désormais la pile de chaque fil dans
     # data\logs\fatal.log, pour toute la vie du processus.
@@ -299,7 +304,9 @@ def main() -> int:
             raise
         log.info("arrêt terminé (%s)", exc)            # arrêt demandé : fin de boucle anticipée sans conséquence
     lock.close()
-    log.info("processus terminé proprement")
+    why = "demande" if stopping.is_set() else "signal"          # signal : systemd, VPS, mises à jour d'Ubuntu…
+    run_state.arret(cfg.paths.data, why)
+    log.info("processus terminé proprement (%s)", "arrêt demandé" if why == "demande" else "arrêt venu du système")
     return 0
 
 

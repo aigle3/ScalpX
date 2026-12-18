@@ -724,6 +724,44 @@ async def j_prune(context: ContextTypes.DEFAULT_TYPE) -> None:
     await asyncio.to_thread(svc(context).ctx.db.prune)      # Bot 4.22.1 : réduction de l'historique hors de la boucle
 
 
+START_KEY = "start_msg"
+START_FUSION_S = 600            # démarrages rapprochés (moins de 10 min) : un seul message, mis à jour
+
+
+async def annonce_demarrage(s, launched: int, now: float | None = None) -> None:
+    """Bot 4.28.0 : « 🤖 Bot démarré » + cause de l'arrêt précédent s'il n'était pas demandé. Plusieurs démarrages en
+    moins de 10 min (mises à jour d'Ubuntu…) : le message précédent est mis à jour au lieu d'en envoyer un par démarrage."""
+    import json as _json
+    from core import run_state
+    from .ui import EditResult
+    now = time.time() if now is None else now
+    pourquoi = ""
+    if not s.ctx.db.meta_get("restart_note"):                     # redémarrage voulu : déjà raconté par restart_report
+        pourquoi = run_state.cause(run_state.precedent(), now)
+    try:
+        last = _json.loads(s.ctx.db.meta_get(START_KEY) or "{}")
+    except ValueError:
+        last = {}
+    n = int(last.get("n", 0)) + 1 if now - float(last.get("t", 0) or 0) < START_FUSION_S else 1
+    causes = (list(last.get("causes", [])) if n > 1 else []) + ([pourquoi] if pourquoi else [])
+    causes = list(dict.fromkeys(causes))[-3:]
+    text = f"🤖 Bot {bot_version()} démarré · {launched} terminal(aux) relancé(s)."
+    if n > 1:
+        text += f"\n🔁 {n} démarrages en {max(1, int((now - float(last.get('t0', now))) // 60))} min"
+    if causes:
+        text += "\n" + "\n".join(f"ℹ️ {render.esc(c)}" for c in causes)
+    text += f"\nLe bouton <b>{MENU_BUTTON}</b> (en bas) affiche le panneau."
+    mid = int(last.get("mid", 0) or 0) if n > 1 else 0
+    if mid and await s.sender.edit(s.chat_id, mid, text, None) in (EditResult.OK, EditResult.SAME):
+        pass
+    else:
+        mid = await s.sender.reply_menu(s.chat_id, text) or 0
+    s.ctx.db.meta_set(START_KEY, _json.dumps({"mid": mid, "t": now, "t0": last.get("t0", now) if n > 1 else now,
+                                              "n": n, "causes": causes}, ensure_ascii=False))
+    if pourquoi:
+        log.info("démarrage : %s", pourquoi)
+
+
 async def startup(app: Application) -> None:
     """Après le démarrage : relance échelonnée des instances DEMARRE, reprise d'un déploiement interrompu."""
     s: Services = app.bot_data["svc"]
@@ -762,8 +800,7 @@ async def startup(app: Application) -> None:
         log.exception("démarrage : nettoyage des créations refusées")
     try:
         launched = await s.ctx.watchdog.startup_launch()
-        await s.sender.reply_menu(s.chat_id, f"🤖 Bot {bot_version()} démarré · {len(launched)} terminal(aux) relancé(s).\n"
-                                              f"Le bouton <b>{MENU_BUTTON}</b> (en bas) affiche le panneau.")
+        await annonce_demarrage(s, len(launched))
         await s.router.restart_report()                            # « ✅ Redémarré en N s » dans le message de la mise à jour
         await s.dash.bring_down()
         if s.ctx.deploy.interrupted():
