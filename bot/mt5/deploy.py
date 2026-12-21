@@ -175,7 +175,7 @@ class DeployManager:
                 return True
             if time.monotonic() - shown >= 10:                       # où en est l'attente (toutes les 10 s)
                 shown = time.monotonic()
-                why = ("clôture 500 en cours" if st is not None and st.phase_cloture500 else
+                why = ("clôture au seuil d'arrêt en cours" if st is not None and st.phase_cloture500 else
                        f"{st.positions} position(s) ouverte(s)" if st is not None else "statut illisible")
                 left = int(end - time.monotonic())
                 await self._step(inst, f"⏳ attente de la fin de la série : {why} (encore {left // 60} min {left % 60:02d} s au plus)",
@@ -256,7 +256,7 @@ class DeployManager:
                 self.db.set_desired(inst.id, DEMARRE)
                 if self._abort:
                     return DeployOutcome(inst.id, "waiting", "annulé : maintenance retirée à la main, le robot repart")
-                return DeployOutcome(inst.id, "waiting", "positions ouvertes ou clôture 500 en cours")
+                return DeployOutcome(inst.id, "waiting", "positions ouvertes ou clôture au seuil d'arrêt en cours")
         if self._abort:                                                    # annulé pendant la préparation
             if was_running:
                 await self.cmdq.send_and_wait(inst.id, "MAINTENANCE_OFF", timeout=self.cfg.timing.ack_timeout_s)
@@ -275,7 +275,7 @@ class DeployManager:
         if stop == "attente_cloture":
             await self.cmdq.send_and_wait(inst.id, "MAINTENANCE_OFF", timeout=self.cfg.timing.ack_timeout_s)
             self.db.set_desired(inst.id, DEMARRE)
-            return DeployOutcome(inst.id, "waiting", "clôture 500 en cours")
+            return DeployOutcome(inst.id, "waiting", "clôture au seuil d'arrêt en cours")
         try:
             self.install_ex5(inst, self._base_ex5())                      # 6) uniquement le .ex5
             await self._step(inst, f"📦 nouvel EA v{version} copié")
@@ -414,8 +414,8 @@ class DeployManager:
             if r == "attente_cloture":                                    # clôture 500 en cours : ce compte n'est pas touché
                 await self.cmdq.send_and_wait(inst.id, "MAINTENANCE_OFF", timeout=self.cfg.timing.ack_timeout_s)
                 self.db.set_desired(inst.id, DEMARRE)
-                outcomes[inst.id] = DeployOutcome(inst.id, "waiting", "clôture 500 en cours")
-                await show(inst.id, WAITING, "clôture 500 en cours : pas mis à jour")
+                outcomes[inst.id] = DeployOutcome(inst.id, "waiting", "clôture au seuil d'arrêt en cours")
+                await show(inst.id, WAITING, "clôture au seuil d'arrêt en cours : pas mis à jour")
             elif r in ("propre", "kill", "deja_arrete"):
                 stopped.append(inst)
             else:

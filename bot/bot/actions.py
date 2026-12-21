@@ -94,13 +94,13 @@ async def action_stop(ctx: Ctx, inst: Instance, force: bool = False) -> str:
     return {"propre": "🛑 Terminal fermé proprement (positions conservées chez le broker).",
             "kill": "🛑 Terminal arrêté (kill après délai).",
             "deja_arrete": "ℹ️ Déjà arrêté.",
-            "attente_cloture": "⏳ Clôture à 500 en cours : arrêt reporté (utilise « Forcer l'arrêt » si besoin)."}[r]
+            "attente_cloture": "⏳ Clôture au seuil d'arrêt en cours : arrêt reporté (utilise « Forcer l'arrêt » si besoin)."}[r]
 
 
 async def action_restart(ctx: Ctx, inst: Instance, force: bool = False) -> str:
     r = await ctx.mgr.restart(inst, force=force)
     journal(ctx, inst, "TERMINAL redémarrer" + (" (forcé)" if force else ""), r == "relance", r)
-    return "🔄 Terminal relancé." if r == "relance" else "⏳ Clôture à 500 en cours : redémarrage reporté."
+    return "🔄 Terminal relancé." if r == "relance" else "⏳ Clôture au seuil d'arrêt en cours : redémarrage reporté."
 
 
 async def wait_online(ctx: Ctx, inst: Instance, since: float, timeout: float,

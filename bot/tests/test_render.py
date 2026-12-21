@@ -273,3 +273,12 @@ def test_accueil_range_par_groupe():
                                     "🏁 <b>Retrait attendu</b> · 1", "🟧 <b>Capital insuffisant</b>")]
     assert order == sorted(order)
     assert "→ retirer 812.00" in txt and "manque 199.70" in txt
+
+
+def test_seuil_d_arret_jamais_ecrit_en_dur():
+    """Bot 4.28.2 : les textes suivent le seuil réglé ; sans réglage connu, « au seuil d'arrêt »."""
+    a = view(1, objectif_actif=False, etat="ARRET_500", solde=1512.0, seuil_arret=1500, seuil_reprise=350)
+    assert render.state_tag(a.st) == " 🏁1500"
+    assert render.live_limit([a]) == "au seuil d'arrêt (1500)"
+    assert render.live_limit([]) == "au seuil d'arrêt" and render.at_limit([]) == "au seuil d'arrêt"
+    assert "500" not in render.withdraw_text([], [], 0.0, 0.0, {}, "EUR", time.time(), {})

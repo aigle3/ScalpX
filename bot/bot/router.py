@@ -254,7 +254,7 @@ class Router:
                     n += 1
             self.dash.goto("wdr")
             self.dash.flash(f"✅ {n} terminal(aux) relancé(s) dans les secondes qui viennent : je te confirme le retrait "
-                            "(ou le regare s'il est toujours à 500)." if n else "ℹ️ Aucun terminal garé à relancer.", 20)
+                            "(ou le regare s'il est toujours au seuil d'arrêt)." if n else "ℹ️ Aucun terminal garé à relancer.", 20)
         elif sub in ("lst", "act", "rpt", "logs", "gterm", "wdr"):
             self.dash.goto(sub)
             self.dash.silent = self.notifier.silent_mode
@@ -698,7 +698,7 @@ class Router:
             return ""
         elif verb == "stop":
             return await self._ask(f"🛑 <b>Arrêter {esc(inst.label)} ?</b>\nFermeture propre du terminal ; les positions restent ouvertes chez le broker.\n"
-                                   "Si une clôture à 500 est en cours, l'arrêt attend sa fin.",
+                                   "Si une clôture au seuil d'arrêt est en cours, l'arrêt attend sa fin.",
                                    lambda: self._long(inst, act.action_stop(ctx, inst)), ("acc", inst.id), "🛑 Arrêter")
         elif verb == "delete":
             return await self._ask(f"🗑 <b>Supprimer {esc(inst.label)} ?</b>\nArrêt du terminal puis archivage du dossier (pas de suppression brute).",
@@ -900,9 +900,9 @@ class Router:
         elif sub in ("bmlo", "bmhi"):
             lo, hi = s.lo_hi()
             self.awaiting_bt = "bm_lo" if sub == "bmlo" else "bm_hi"
-            d.flash("⬇️ Envoie le <b>minimum</b> (solde de départ, et recharge après un cycle perdu), ex. 200. Actuel : "
+            d.flash("⬇️ Envoie le <b>minimum</b> (solde de départ, et recharge après un cycle perdu). Actuel : "
                     f"{bui._num(lo)}." if sub == "bmlo" else
-                    "⬆️ Envoie le <b>maximum</b> (atteint : retrait jusqu'au minimum, cycle gagné), ex. 500. Actuel : "
+                    "⬆️ Envoie le <b>maximum</b> (atteint : retrait jusqu'au minimum, cycle gagné). Actuel : "
                     f"{bui._num(hi)}.", 180)
             d.goto("bm")
         elif sub == "bmrs":
@@ -1250,7 +1250,7 @@ class Router:
                         r = await self.ctx.mgr.stop(i, force=False, set_desired=MAINTENANCE)
                         if r == "attente_cloture":
                             self.ctx.db.set_desired(i.id, DEMARRE)
-                            r = "⏳ Clôture à 500 en cours : redémarrage reporté."
+                            r = "⏳ Clôture au seuil d'arrêt en cours : redémarrage reporté."
                         act.journal(self.ctx, i, "TERMINAL redémarrer", not r.startswith("⏳"), r)
                     if not await asyncio.to_thread(self.ctx.mgr.is_running, i):   # vérifié : bien fermé
                         if verb == "stop":

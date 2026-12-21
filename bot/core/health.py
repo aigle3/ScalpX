@@ -49,7 +49,7 @@ def diagnose(inst: Instance, st: Statut | None, running: bool, cfg: Config, now:
         age = "aucun heartbeat" if st is None else f"heartbeat vieux de {int(st.age_s(now))} s"
         return Health(O, "MUET", [age])
     if st.phase_cloture500:
-        return Health(LOCK, "CLOTURE500", ["clôture à 500 en cours"])
+        return Health(LOCK, "CLOTURE500", [f"clôture à {st.seuil_arret:.0f} en cours"])
     reasons: list[str] = []
     code = "OK"
     if not st.connecte:

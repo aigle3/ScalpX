@@ -970,6 +970,9 @@ async def test_terminaux_de_tous_les_comptes(svc):
     assert "d:gterm" in [d for row in dash.render()[1] for _, d in row]
     await router.on_callback("d:gterm")
     assert "1 lancé(s) sur 2" in dash.render()[0]
+    write_statut(ctx, a.id, seuil_arret=1500.0)                             # Bot 4.28.2 : seuil réglé, plus de 500 en dur
+    txt = dash.render()[0]
+    assert "clôture au seuil d'arrêt (1500) en cours" in txt and "500 en cours" not in txt.replace("1500", "")
     await router.on_callback("d:tall:start")                               # seulement ceux qui sont arrêtés
     assert "1 terminal" in await _confirm(router, dash)
     assert await _until(lambda: ctx.mgr.is_running(b))

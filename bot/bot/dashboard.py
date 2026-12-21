@@ -362,8 +362,9 @@ class Dashboard:
     def _render_gterm(self) -> tuple[str, Keyboard]:
         insts = self.ctx.db.list()
         on = sum(1 for i in insts if self.ctx.mgr.is_running(i))
+        lim = render.live_limit(self.ctx.views())            # Bot 4.28.2 : seuil réglé, plus de « 500 » en dur
         text = (f"🖥 <b>Terminaux — tous les comptes</b>\n\n{on} lancé(s) sur {len(insts)}.\n"
-                "Les positions restent chez le broker ; un arrêt attend la fin d'une clôture à 500 en cours.\n"
+                f"Les positions restent chez le broker ; un arrêt attend la fin d'une clôture {lim} en cours.\n"
                 "Pour un seul compte : 👥 Comptes → le compte → 🖥 Terminal.")
         kb: Keyboard = [
             [("🔄 Redémarrer tous", "d:tall:rst")],

@@ -7,7 +7,11 @@ from typing import Iterable
 
 from core.summary import FILTER_LABELS, SORT_LABELS, AccountView, Totals
 
-STATE_TAG = {"ACTIF": "", "ARRET_500": " 🏁500", "PAUSE": " ⏸"}
+def state_tag(st) -> str:
+    """Étiquette d'état d'une ligne de compte. Bot 4.28.2 : 🏁 + seuil d'arrêt réglé sur le compte (avant : « 500 » en dur)."""
+    if st.etat == "ARRET_500":
+        return f" 🏁{st.seuil_arret:.0f}" if st.seuil_arret > 0 else " 🏁"
+    return " ⏸" if st.etat == "PAUSE" else ""
 
 
 def esc(s: object) -> str:
@@ -71,7 +75,7 @@ def home_line(v: AccountView, label_w: int = 10) -> str:
         frac = max(0.0, min(st.objectif_progression, 100.0)) / 100
         return f"{v.health.icon} {name} {st.solde:>9.2f} {bar(frac)} {frac * 100:>3.0f}% 🎯"
     pct = int(round(min(st.progress500(), 9.99) * 100))
-    return f"{v.health.icon} {name} {st.solde:>9.2f} {bar(st.progress500())} {pct:>3}%{STATE_TAG.get(st.etat, '')}"
+    return f"{v.health.icon} {name} {st.solde:>9.2f} {bar(st.progress500())} {pct:>3}%{state_tag(st)}"
 
 
 def _hhmm(s: str) -> str:
@@ -130,18 +134,31 @@ def goal_line(views: list[AccountView], st, now: float) -> str:
 
 
 def stop_limit(sts) -> str:
-    """Bot 4.18.0 : seuil d'arrêt réglé (preset), au lieu de « 500 » écrit en dur. Plusieurs valeurs : la plus fréquente."""
+    """Bot 4.18.0 : seuil d'arrêt réglé (preset), au lieu de « 500 » écrit en dur. Plusieurs valeurs : la plus fréquente.
+    Bot 4.28.2 : "" si aucun compte ne donne son seuil (plus de 500 par défaut)."""
     vals = [round(getattr(s, "seuil_arret", 0) or 0) for s in sts if s is not None]
     vals = [v for v in vals if v > 0]
     if not vals:
-        return "500"
+        return ""
     return f"{max(set(vals), key=vals.count):.0f}"
+
+
+def at_limit(sts) -> str:
+    """« à 1500 », ou « au seuil d'arrêt » si le réglage n'est pas connu."""
+    lim = stop_limit(sts)
+    return f"à {lim}" if lim else "au seuil d'arrêt"
+
+
+def live_limit(views: list[AccountView]) -> str:
+    """« au seuil d'arrêt (1500) » : valeur réglée sur les comptes (les garés ont un ancien statut : seulement à défaut)."""
+    lim = stop_limit([v.st for v in views if not is_parked(v)]) or stop_limit([v.st for v in views])
+    return "au seuil d'arrêt" + (f" ({lim})" if lim else "")
 
 
 def _head(st, npos: int) -> tuple[str, bool]:
     """État du trading (titre) ; second élément : True si le robot est arrêté (pas de ligne « nouvelles séries »)."""
     if st.etat == "ARRET_500":
-        return f"🏁 <b>Arrêt à {stop_limit([st])}</b> : retrait attendu", True
+        return f"🏁 <b>Arrêt {at_limit([st])}</b> : retrait attendu", True
     if st.vacances:
         return "🏖 <b>Vacances</b> : aucune nouvelle série", True
     if st.etat == "PAUSE" or (st.objectif_actif and not st.ea_demarre):
@@ -231,7 +248,7 @@ def withdraw_lines(views: list[AccountView], cur: str) -> list[str]:
     if not due:
         return []
     total = sum(v.st.to_retire() for v in due)
-    out = [f"🏁 <b>{len(due)} compte(s) à {stop_limit([v.st for v in due])}</b> · à retirer <b>{money(total, cur)}</b> :"]
+    out = [f"🏁 <b>{len(due)} compte(s) {at_limit([v.st for v in due])}</b> · à retirer <b>{money(total, cur)}</b> :"]
     out += [f"   💸 {esc(v.inst.label)} : <b>{money(v.st.to_retire(), v.st.devise)}</b> (laisser {v.st.seuil_reprise:.0f})"
             for v in due[:6]]
     if len(due) > 6:
@@ -248,7 +265,7 @@ def withdraw_text(views: list[AccountView], history: list, total_all: float, tot
     """💸 Retraits : comptes à 500 (montant, depuis quand), comptes bientôt à 500, derniers retraits."""
     lines = ["💸 <b>Retraits</b>", ""]
     due = due_withdrawals(views)
-    lim = stop_limit([v.st for v in views if not is_parked(v)] or [v.st for v in views])
+    lim = at_limit([v.st for v in views if not is_parked(v)] or [v.st for v in views])
     if due:
         tot = sum(v.st.to_retire() for v in due)
         lines.append(f"🏁 <b>À retirer maintenant</b> ({len(due)} compte(s)) : <b>{money(tot, cur)}</b>")
@@ -262,11 +279,11 @@ def withdraw_text(views: list[AccountView], history: list, total_all: float, tot
         lines.append(f"Retire la somme indiquée (il reste {ref.seuil_reprise:.0f}) : le robot repart <b>tout seul</b> "
                      f"dès que le solde est entre {ref.seuil_reprise:.0f} et {ref.seuil_arret:.0f}.")
     else:
-        lines.append(f"✅ Aucun compte à {lim} : rien à retirer.")
+        lines.append(f"✅ Aucun compte {lim} : rien à retirer.")
     near = sorted((v for v in views if v.st is not None and v.st.etat != "ARRET_500" and v.st.progress500() >= near_pct),
                   key=lambda v: -v.st.progress500())
     if near:
-        lines += ["", f"🔜 <b>Bientôt à {lim}</b> (≥ {near_pct * 100:.0f} %)"]
+        lines += ["", f"🔜 <b>Bientôt {lim}</b> (≥ {near_pct * 100:.0f} %)"]
         lines.append("<pre>" + esc("\n".join(f"{v.inst.label[:10]:<10} {v.st.solde:>8.2f} {bar(v.st.progress500())} "
                                                 f"{v.st.progress500() * 100:>3.0f}%" for v in near[:8])) + "</pre>")
     lines += ["", "📜 <b>Derniers retraits</b>"]
@@ -287,7 +304,7 @@ def withdraw_reminder(views: list[AccountView], since: dict[str, int], now: floa
         return None
     cur = due[0].st.devise
     tot = sum(v.st.to_retire() for v in due)
-    lines = [f"💸 <b>Rappel : {len(due)} compte(s) à {stop_limit([v.st for v in due])}</b> attendent un retrait ({money(tot, cur)}) :"]
+    lines = [f"💸 <b>Rappel : {len(due)} compte(s) {at_limit([v.st for v in due])}</b> attendent un retrait ({money(tot, cur)}) :"]
     for v in due:
         t0 = since.get(v.inst.id, 0)
         lines.append(f"   • {esc(v.inst.label)} : <b>{money(v.st.to_retire(), v.st.devise)}</b>" + (f" (depuis {ago(now - t0)})" if t0 else ""))
@@ -488,7 +505,7 @@ def home_text(views: list[AccountView], t: Totals, vps: dict[str, float], cur: s
     if any(v.st is not None and v.st.objectif_actif for v in live):
         lines.append(goal_line(live, ref, clock))
     else:
-        lim = f"{ref.seuil_arret:.0f}" if ref is not None and ref.seuil_arret > 0 else "500"
+        lim = f"{ref.seuil_arret:.0f}" if ref is not None and ref.seuil_arret > 0 else "le seuil d'arrêt"
         nxt = next_launch(ref)
         lines.append(f"🏁 <b>Progression vers {lim}</b>{nxt}")
     lines += home_groups(views, max_lines)
@@ -516,7 +533,7 @@ def account_line(v: AccountView, label_w: int = 10) -> str:
     pct = int(round(min(st.progress500(), 9.99) * 100))
     flag = "⬆" if v.outdated else " "
     return (f"{v.health.icon} {name} {st.solde:>9.2f} {st.positions:>2}p "
-            f"{bar(st.progress500())} {pct:>3}% c{st.cycle}{flag}{STATE_TAG.get(st.etat, '')}")
+            f"{bar(st.progress500())} {pct:>3}% c{st.cycle}{flag}{state_tag(st)}")
 
 
 def account_card(v: AccountView, withdrawn: float, closures: int, now: float | None = None,
@@ -554,7 +571,7 @@ def account_card(v: AccountView, withdrawn: float, closures: int, now: float | N
     lines.append(f"Marge libre {money(st.marge_libre, cur)} · niveau {st.niveau_marge:.0f}%")
     lines.append(f"EA v{esc(st.version)}" + (" ⬆ <b>obsolète</b>" if v.outdated else "") +
                  f" · {esc(st.symbole)} · heartbeat il y a {ago(st.age_s(now))}")
-    lines.append(f"Retiré au total : {money(withdrawn, cur)} · clôtures 500 : {closures}")
+    lines.append(f"Retiré au total : {money(withdrawn, cur)} · clôtures au seuil d'arrêt : {closures}")
     return "\n".join(lines)
 
 

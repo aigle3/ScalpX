@@ -239,7 +239,7 @@ async def rebalance(ctx, say=None, wait_s: float = 600.0) -> list[str]:
             continue
         r = await mgr.stop(inst, force=False, set_desired=None)
         if r == "attente_cloture":
-            report.append(f"⏳ {inst.label} : clôture à 500 en cours, passera dans le n°{n} à sa prochaine relance")
+            report.append(f"⏳ {inst.label} : clôture au seuil d'arrêt en cours, passera dans le n°{n} à sa prochaine relance")
             continue
         if not mgr.is_running(inst):                       # le watchdog a pu le relancer entre-temps (déjà dans son groupe)
             mgr.launch(inst)
@@ -293,7 +293,7 @@ async def regroup(ctx, say=None, wait_s: float = 600.0) -> list[str]:
         if running:
             r = await mgr.stop(inst, force=False, set_desired=None)
             if r == "attente_cloture":                       # réessayé au prochain passage (5 min) ; son environnement reste
-                report.append(f"⏳ {inst.label} : clôture à 500 en cours, déplacé au prochain passage")
+                report.append(f"⏳ {inst.label} : clôture au seuil d'arrêt en cours, déplacé au prochain passage")
                 continue
         set_group(Path(inst.folder), 0)
         if want_run:

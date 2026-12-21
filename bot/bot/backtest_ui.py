@@ -106,7 +106,7 @@ class ManualSettings:
         try:
             v = round(float(t), 2)
         except ValueError:
-            return "❌ Montant non reconnu (ex. 200 ou 500)."
+            return "❌ Montant non reconnu (un nombre, ex. 200)."
         lo, hi = self.lo_hi()
         if which == "lo":
             if not 1 <= v < hi:
