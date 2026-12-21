@@ -241,6 +241,12 @@ class Database:
         r = self._all("SELECT balance FROM balances WHERE iid=? AND ts<? ORDER BY ts DESC LIMIT 1", (iid, ts))
         return r[0]["balance"] if r else None
 
+    def balances_last(self, iid: str, since: int, ts: int) -> sqlite3.Row | None:
+        """Bot 4.28.1 : dernier point de solde dans [since, ts[ (None si aucun)."""
+        r = self._all("SELECT ts, balance FROM balances WHERE iid=? AND ts>=? AND ts<? ORDER BY ts DESC LIMIT 1",
+                      (iid, since, ts))
+        return r[0] if r else None
+
     def add_event(self, iid: str, ts: int, typ: str, prio: int, text: str) -> None:
         self._exec("INSERT INTO events VALUES(?,?,?,?,?)", (iid, ts, typ, prio, text))
 

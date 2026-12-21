@@ -316,3 +316,88 @@ def test_detection_cent():
     assert not poche.est_cent({"cent": None}, "EUR") and poche.est_cent({"cent": True}, "EUR")
     assert not poche.est_cent({"cent": False}, "USC")
     assert poche.devise_reelle("USC") == "USD" and poche.devise_reelle("EUR") == "EUR"
+
+
+def _vid(tmp_path, now, points, flux, since_h=48, jours=0):
+    """Un compte : points = [(heure, solde)] tenus chaque minute jusqu'au suivant (None = rien de noté), flux = [(ts, montant, après)]."""
+    db = Database(tmp_path / f"vid{len(list(tmp_path.iterdir()))}.db")
+    t0 = now - since_h * H
+    db.add_instance(Instance("1_a", 1, "s", "A", "x", int(t0 - 10 * DAY), "9", DEMARRE))
+    db.add_balance("1_a", points[0][1], points[0][1], 0, 1, "A", ts=int(t0 - H))
+    for (h, v), (h2, _) in zip(points, points[1:] + [(since_h, 0)]):
+        if v is not None:
+            for ts in range(int(t0 + h * H), int(t0 + h2 * H), 60):
+                db.add_balance("1_a", v, v, 0, 1, "A", ts=ts)
+    for ts, m, ap in flux:
+        _cash(db, "1_a", ts, m, ap)
+    fin = [v for _, v in points if v is not None][-1]
+    data = rd.collecter(db, [_view("1_a", fin)], int(t0 + jours * DAY), int(now), "Europe/Paris", "Martin")
+    return data, [m["type"] for m in data["mouvements"]]
+
+
+def test_vide_puis_recharge_notee_en_retard(tmp_path):
+    """4.28.1 : le solde rechargé est noté AVANT l'événement de dépôt : compte vidé, pas coupure de connexion."""
+    now = int(time.time())
+    t0 = now - 48 * H
+    for retard in (30, 300, 1800):
+        data, typ = _vid(tmp_path, now, [(0, 330), (10, 0), (20, 375)], [(t0 + 20 * H + retard, 375, 375)])
+        assert [v["perte"] for v in data["vidages"]] == [330] and typ == ["recharge_vide"]
+        assert min(b for _, b in data["comptes"][0]["courbe"]) == 0        # la chute se voit sur la courbe
+        assert data["comptes"][0]["vidages"] == 1
+
+
+def test_vide_en_plusieurs_fois_ou_avec_un_reste(tmp_path):
+    now = int(time.time())
+    t0 = now - 48 * H
+    data, typ = _vid(tmp_path, now, [(0, 277), (10, 3), (10.1, 0), (20, 370)], [(t0 + 20 * H, 370, 370)])
+    assert [v["perte"] for v in data["vidages"]] == [277] and typ == ["recharge_vide"]
+    data, typ = _vid(tmp_path, now, [(0, 376), (10, 4), (20, 454)], [(t0 + 20 * H, 450, 454)])     # reste 4
+    assert [v["perte"] for v in data["vidages"]] == [376] and typ == ["recharge_vide"]
+
+
+def test_vide_sans_chute_relevee(tmp_path):
+    """Rien de noté entre le dernier bon solde et le rechargement (terminal arrêté)."""
+    now = int(time.time())
+    t0 = now - 48 * H
+    data, typ = _vid(tmp_path, now, [(0, 285), (10, None), (40, 380)], [(t0 + 40 * H + 120, 380, 380)])
+    assert [v["perte"] for v in data["vidages"]] == [285] and typ == ["recharge_vide"]
+
+
+def test_retrait_total_puis_recharge_nest_pas_vide(tmp_path):
+    now = int(time.time())
+    t0 = now - 48 * H
+    for retard in (0, 300):
+        data, typ = _vid(tmp_path, now, [(0, 234), (10, 0), (20, 360)],
+                         [(t0 + 10 * H + retard, -234, 0), (t0 + 20 * H, 360, 360)])
+        assert data["vidages"] == [] and typ == ["retrait", "depot"]
+    # retrait et dépôt vus en même temps, sans jamais lire le solde à zéro
+    data, typ = _vid(tmp_path, now, [(0, 578), (10, 200)], [(t0 + 10 * H, -578, 0), (t0 + 10 * H + 2, 200, 200)])
+    assert data["vidages"] == [] and typ == ["retrait", "depot"]
+
+
+def test_retrait_partiel_puis_vide_et_deux_fois(tmp_path):
+    now = int(time.time())
+    t0 = now - 48 * H
+    data, _ = _vid(tmp_path, now, [(0, 1000), (5, 350), (10, 0), (12, 400), (18, 0), (30, 460)],
+                   [(t0 + 5 * H, -650, 350), (t0 + 12 * H + 40, 400, 400), (t0 + 30 * H + 40, 460, 460)])
+    assert [v["perte"] for v in data["vidages"]] == [350, 400]               # rien compté deux fois
+
+
+def test_coupure_puis_vrai_vidage(tmp_path):
+    now = int(time.time())
+    t0 = now - 48 * H
+    data, _ = _vid(tmp_path, now, [(0, 300), (10, 0), (10.1, 300), (10.4, 0), (10.8, 300)], [(t0 + 10.8 * H + 20, 300, 300)])
+    assert [v["perte"] for v in data["vidages"]] == [300]
+
+
+def test_vide_avant_la_periode(tmp_path):
+    """Compte vidé avant le début du rapport, rechargé pendant : pas compté dans la période, dépôt bien classé."""
+    now = int(time.time())
+    t0 = now - 48 * H
+    data, typ = _vid(tmp_path, now, [(0, 330), (10, 0), (30, 375)], [(t0 + 30 * H + 60, 375, 375)], jours=1)
+    assert data["vidages"] == [] and typ == ["recharge_vide"]
+
+
+def test_taux_jamais_arrondi_a_100():
+    from core.rapport_pdf import taux
+    assert taux(100) == "100 %" and taux(99.97) == "99,9 %" and taux(99.56) == "99,6 %"

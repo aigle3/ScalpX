@@ -6,13 +6,16 @@
     initial         solde d'un compte déjà présent le premier jour du suivi (placé avant le suivi)
     apport          dépôt initial d'un compte ouvert ensuite (financé depuis le wallet)
     depot           rechargement volontaire (compte non vide)
-    recharge_vide   rechargement d'un compte vidé (solde ≤ 1 avant le dépôt)
+    recharge_vide   rechargement qui suit un compte vidé par une perte (après un retrait total : « depot »)
     correction      remise à zéro d'un solde négatif par le courtier (pas l'argent de l'utilisateur)
     retrait         retrait
     sortie          solde d'un compte supprimé pendant la période
     transfert_out / transfert_in   retrait d'un compte suivi (30 min) d'un dépôt du même montant sur un autre
-- Comptes vidés (stop-out) : solde tombé à ≤ 1 alors qu'il était > 5, sans retrait juste avant, et qui ne remonte
-  pas tout seul (sinon : simple coupure de connexion). Perte = argent présent avant la chute (24 h, flux corrigés).
+- Comptes vidés (stop-out, revu en 4.28.1) : solde tombé à ≤ VIDE alors qu'il dépassait VIDE_AVANT (24 h, retraits
+  déduits), et qui ne remonte pas tout seul (sinon : simple coupure de connexion). Le dépôt qui le recharge peut être
+  noté APRÈS le nouveau solde (terminal garé, relancé) : il est reconnu par le solde d'avant dépôt donné par l'EA.
+  Un dépôt sur un compte à zéro sans chute relevée (terminal ou bot arrêté) révèle aussi un compte vidé.
+  Perte = argent présent avant la chute.
 - Objectifs : lancé → atteint | raté (annulé, coupé) | perdu (compte vidé pendant l'objectif) | interrompu (nouveau
   lancement sans issue : relance, arrêt, week-end…) | en cours (à la fin de la période).
 - Réglages : historique (min, max, preset) noté par `noter_reglages` à chaque changement (meta « reglages_hist »).
@@ -34,8 +37,10 @@ HIST_MAX = 300
 POINTS = 1500                       # points de la courbe globale
 DAY = 86400
 
-VIDE = 1.0                          # solde ≤ 1 : compte vide
-VIDE_AVANT = 5.0                    # … alors qu'il avait plus de 5 juste avant
+VIDE = 10.0                         # solde ≤ 10 : compte vide (un stop-out laisse souvent quelques unités)
+VIDE_AVANT = 50.0                   # … alors qu'il avait plus de 50 dans les 24 h (retraits déduits)
+RETARD_DEPOT = 3600                 # dépôt noté jusqu'à 1 h après le solde qui le contient déjà
+MARGE_FLUX = 900                    # retrait noté jusqu'à 15 min après le solde qui le contient déjà
 RETOUR_SEUL = 5.0                   # remonte de plus de 5 sans dépôt : coupure de connexion, pas un compte vidé
 CORRECTION_MAX = 10.0               # sans solde dans le texte : petit dépôt sur compte vide = correction du courtier
 TRANSFERT_S = 1800                  # retrait puis dépôt sur un autre compte dans les 30 min…
@@ -154,48 +159,90 @@ def _statut(view, archived: bool) -> str:
     return {"PARK": "garé", "PARKLOW": "sous_min", "WEEKEND": "weekend", "ARRETE": "arrêté"}.get(code, "actif")
 
 
-def _vidages(db, iid: str, since: int, now: int, flux: list[dict]) -> tuple[list[dict], list[tuple[int, int]]]:
-    """Épisodes « compte vidé » d'un compte (voir l'en-tête du module), et coupures de connexion (solde lu à 0 puis
-    revenu seul) : (vidages, [(début, fin)] des coupures, à retirer des courbes)."""
-    out, coupures, fin_ep = [], [], -1
-    for r in db.balances_low(iid, since, now, VIDE):
+def _avant_depot(f: dict) -> float | None:
+    """Solde juste avant un mouvement, d'après le texte de l'EA (None si inconnu)."""
+    return None if f["apres"] is None else f["apres"] - f["montant"]
+
+
+def _vidages(db, iid: str, now: int, flux: list[dict]) -> tuple[list[dict], list[tuple[int, int]]]:
+    """Épisodes « compte vidé » d'un compte depuis le début du suivi (voir l'en-tête du module), et coupures de connexion
+    (solde lu à 0 puis revenu seul) : (vidages, [(début, fin)] des coupures, à retirer des courbes).
+    `flux` : TOUS les mouvements du compte. Les dépôts qui rechargent un compte vidé reçoivent f["vide"] = True."""
+    eps: list[tuple[int, int, float | None]] = []                          # (début, fin, solde au retour)
+    fin_ep = -1
+    for r in db.balances_low(iid, 0, now, VIDE):
         ts = int(r["ts"])
         if ts < fin_ep:
             continue
         nxt = db.balance_next_above(iid, ts, VIDE)
         fin_ep = int(nxt["ts"]) if nxt is not None else now + 1
-        avant = db.balance_before(iid, ts)
-        if avant is None or avant <= VIDE_AVANT:
-            continue                                                       # compte neuf ou déjà vide
-        if any(f["montant"] < 0 and ts - 900 <= f["ts"] <= ts + 300 for f in flux):
-            continue                                                       # retrait total, pas une perte
-        if nxt is not None:
-            dep = sum(f["montant"] for f in flux if f["montant"] > 0 and ts - 60 <= f["ts"] <= nxt["ts"])
-            if float(nxt["balance"]) - dep > RETOUR_SEUL:
-                coupures.append((ts, int(nxt["ts"])))                      # remonté seul : coupure de connexion
-                continue
-        out.append(dict(ts=ts, perte=_perte(db, iid, ts, avant, flux)))
-    return out, coupures
+        eps.append((ts, fin_ep, float(nxt["balance"]) if nxt is not None else None))
+    out, coupures, libre = [], [], 0                                       # libre : fin de l'épisode précédent
+    for i, (ts, fin, retour) in enumerate(eps):
+        suivant = eps[i + 1][0] if i + 1 < len(eps) else now + 1
+        dep = [f for f in flux if f["montant"] > 0 and (
+            ts - 60 <= f["ts"] <= fin
+            or (fin < f["ts"] <= min(fin + RETARD_DEPOT, suivant - 1) and (_avant_depot(f) or 0.0) <= VIDE))]
+        if retour is not None and retour - sum(f["montant"] for f in dep) > RETOUR_SEUL:
+            coupures.append((ts, fin))                                     # remonté seul : coupure de connexion
+            continue
+        perte = _perte(db, iid, ts, flux, libre)
+        libre = fin
+        if perte > VIDE_AVANT:                                             # sinon : compte neuf, déjà vide ou retrait total
+            out.append(dict(ts=ts, perte=perte))
+            for f in dep:
+                f["vide"] = True
+    for f in flux:                                                         # chute jamais relevée (terminal ou bot arrêté)
+        av = _avant_depot(f)
+        if f["montant"] <= 0 or av is None or av > VIDE or f.get("vide"):
+            continue
+        if any(ts - 60 <= f["ts"] <= fin + RETARD_DEPOT for ts, fin, _ in eps if (ts, fin) not in coupures):
+            continue                                                       # épisode déjà jugé ci-dessus
+        vu = _dernier_plein(db, iid, f["ts"], flux)
+        if vu is not None and vu[1] > VIDE_AVANT:
+            out.append(dict(ts=vu[0], perte=vu[1]))
+            f["vide"] = True
+    return sorted(out, key=lambda v: v["ts"]), coupures
 
 
-def _perte(db, iid: str, ts: int, avant: float, flux: list[dict]) -> float:
-    """Argent présent avant la chute : plus haut solde des 24 h précédentes, corrigé des mouvements faits ensuite
-    (un retrait après le sommet n'est pas perdu, un rechargement fait avant la chute l'est)."""
-    best = avant
-    for r in db.balances_sampled(iid, ts - DAY, ts - 1, 900):
-        t, b = int(r["ts"]), float(r["balance"])
-        best = max(best, b + sum(f["montant"] for f in flux if t < f["ts"] < ts))
-    return round(max(best, 0.0), 2)
+def _dernier_plein(db, iid: str, ts: int, flux: list[dict]) -> tuple[int, float] | None:
+    """Dernier solde connu avant le dépôt fait à `ts` sur un compte à zéro (hors points qui contiennent déjà ce dépôt),
+    corrigé des mouvements faits entre les deux : (ts, montant perdu)."""
+    prec = max((f["ts"] for f in flux if f["ts"] < ts), default=0)
+    dep = sum(f["montant"] for f in flux if f["ts"] == ts)
+    rows = [r for r in db.balances_sampled(iid, max(prec, ts - 30 * DAY), ts - 1, 60) if float(r["balance"]) > VIDE]
+    while rows and int(rows[-1]["ts"]) >= ts - RETARD_DEPOT and abs(float(rows[-1]["balance"]) - dep) <= RETOUR_SEUL:
+        rows.pop()                                                         # solde déjà rechargé
+    if rows:
+        return int(rows[-1]["ts"]), round(float(rows[-1]["balance"]), 2)
+    return None
+
+
+def _perte(db, iid: str, ts: int, flux: list[dict], depuis: int = 0) -> float:
+    """Argent présent avant la chute : plus haut solde des 24 h précédentes (sans remonter avant `depuis`, fin du vidage
+    précédent), corrigé des mouvements faits ensuite (un retrait après le sommet n'est pas perdu, un rechargement fait
+    avant la chute l'est). À défaut de point sur 24 h (terminal arrêté) : dernier solde connu."""
+    def corrige(t, b):
+        return b + sum(f["montant"] for f in flux
+                       if t < f["ts"] < ts or (f["montant"] < 0 and ts <= f["ts"] <= ts + MARGE_FLUX))
+    pts = [(int(r["ts"]), float(r["balance"])) for r in db.balances_sampled(iid, max(ts - DAY, depuis), ts - 1, 900)]
+    if not pts:
+        r = db.balances_last(iid, depuis, ts)
+        pts = [(int(r["ts"]), float(r["balance"]))] if r is not None else []
+    # un point pris juste après un mouvement peut encore porter l'ancien solde : écarté s'il en reste d'autres
+    sains = [p for p in pts if not any(0 <= p[0] - f["ts"] <= 180 for f in flux)]
+    return round(max([0.0] + [corrige(t, b) for t, b in (sains or pts)]), 2)
 
 
 def _classer(db, iid: str, f: dict) -> str:
-    """Type d'un dépôt : correction du courtier, rechargement d'un compte vidé ou rechargement volontaire."""
+    """Type d'un dépôt : correction du courtier, rechargement d'un compte vidé (marqué par _vidages) ou volontaire."""
     m, apres = f["montant"], f["apres"]
-    avant = (apres - m) if apres is not None else db.balance_before(iid, f["ts"])
-    avant = 0.0 if avant is None else avant
+    avant = _avant_depot(f)
+    if avant is None:
+        avant = db.balance_before(iid, f["ts"]) or 0.0
     if (apres is not None and avant < -0.005 and apres <= VIDE) or (apres is None and avant <= VIDE and m <= CORRECTION_MAX):
         return "correction"
-    return "recharge_vide" if avant <= VIDE else "depot"
+    return "recharge_vide" if f.get("vide") else "depot"
 
 
 def _objectifs(evs: list[tuple[int, str]], vidages: list[dict]) -> Counter:
@@ -275,7 +322,8 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
     devise = next((v.st.devise for v in views if v.st and v.st.devise), "EUR")
     symboles = Counter(v.st.symbole for v in views if v.st is not None and getattr(v.st, "symbole", ""))
 
-    evs = db.events_between(since, now, ("CASHFLOW", "OBJECTIF_ATTEINT", "OBJECTIF_ANNULE", "OBJECTIF_COUPE", "OBJECTIF_AUTO"))
+    evs = db.events_between(0, now, ("CASHFLOW",))                          # tous : comptes vidés suivis depuis le début
+    evs += db.events_between(since, now, ("OBJECTIF_ATTEINT", "OBJECTIF_ANNULE", "OBJECTIF_COUPE", "OBJECTIF_AUTO"))
     flux: dict[str, list[dict]] = defaultdict(list)
     obj_evs: dict[str, list[tuple[int, str]]] = defaultdict(list)
     for e in evs:
@@ -315,8 +363,10 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
             debut = float(start) if start is not None else pts[0][1]
             pts.insert(0, (since, debut, debut))
             a.update(debut=debut, t_first=since, date_ajout=None)
-        fl = [f for f in sorted(flux.get(inst.id, []), key=lambda f: f["ts"]) if not (added and f["ts"] <= a["t_first"])]
-        a["vidages"], coupures = _vidages(db, inst.id, since, now, fl)
+        tous = sorted(flux.get(inst.id, []), key=lambda f: f["ts"])
+        vid, coupures = _vidages(db, inst.id, now, tous)
+        a["vidages"] = [v for v in vid if v["ts"] >= since]
+        fl = [f for f in tous if f["ts"] >= since and not (added and f["ts"] <= a["t_first"])]
         if coupures:                                                       # solde lu à 0 pendant une coupure : ignoré
             pts = [p for p in pts if not any(c0 <= p[0] < c1 for c0, c1 in coupures)] or pts
         for f in fl:
@@ -326,7 +376,7 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
                 a["mv"].append(dict(ts=f["ts"], type=_classer(db, inst.id, f), montant=round(f["montant"], 2)))
         for c in (m for m in a["mv"] if m["type"] == "correction"):         # correction sans épisode vu : compte vidé
             if not any(v["ts"] - 3600 <= c["ts"] <= v["ts"] + 2 * DAY for v in a["vidages"]):
-                a["vidages"].append(dict(ts=c["ts"], perte=_perte(db, inst.id, c["ts"], 0.0, fl)))
+                a["vidages"].append(dict(ts=c["ts"], perte=_perte(db, inst.id, c["ts"], tous)))
         a["vidages"].sort(key=lambda v: v["ts"])
         if archived:
             a["mv"].append(dict(ts=int(inst.archived_at), type="sortie", montant=round(pts[-1][1], 2)))

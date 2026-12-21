@@ -81,6 +81,11 @@ def _axe(v, _=None):
     return f"{v:,.{d}f}".replace(",", " ").replace(".", ",") + " " + _CUR
 
 
+def taux(v):
+    """Taux d'objectifs : jamais arrondi à 100 % s'il en manque un (99,9 % au plus)."""
+    return "100 %" if v >= 100 else f"{min(v, 99.9):.1f}".replace(".", ",") + " %"
+
+
 def pct(v, signe=True):
     s = f"{abs(v):.1f}".replace(".", ",") + " %"
     return ("−" if v < 0 else ("+" if signe else "")) + s
@@ -686,7 +691,7 @@ def rapport(data, k, flux):
                   "ta poche − ta banque" if pk else "placé sur les comptes : dépôts − retraits"),
                  t4,
                  ("Drawdown max", eur(k["dd_eur"]), TH["neg"], f"{pct(k['dd_pct'], False)} du capital au sommet"),
-                 ("Objectifs atteints", f"{k['obj_taux']:.0f} %", couleur(-1 if k["obj_perdus"] else 1),
+                 ("Objectifs atteints", taux(k["obj_taux"]), couleur(-1 if k["obj_perdus"] else 1),
                   f"{k['obj_rates']} ratés · {k['obj_perdus']} perdus (compte vidé)"),
                  ("Comptes vidés", str(k["vid_nb"]), TH["warn"] if k["vid_nb"] else TH["pos"],
                   (f"coût {eur0(k['vid_cout'])} · {k['vid_jour'][1]} le {k['vid_jour'][0]:%d/%m}" if k["vid_jour"] else "aucun")),
@@ -743,7 +748,7 @@ def rapport(data, k, flux):
         ox = m + hw + 8
         carte(c, ox, y - ho, hw, ho, "Objectifs")
         c.drawImage(graph_donut([(k["obj_ok"], TH["pos"]), (k["obj_rates"], TH["neg"]), (k["obj_perdus"], TH["warn"])], 1.5,
-                                f"{k['obj_taux']:.0f}%" if k["obj_ok"] + k["obj_rates"] + k["obj_perdus"] else "—"),
+                                taux(k["obj_taux"]).replace(" ", "") if k["obj_ok"] + k["obj_rates"] + k["obj_perdus"] else "—"),
                     ox + 6, y - ho + 50, 108, 108, mask="auto")
         st = [("Lancés", k["lances"], TH["fg_fort"]), ("Atteints", k["obj_ok"], TH["pos"]),
               ("Ratés (annulés, coupés)", k["obj_rates"], TH["neg"]), ("Perdus (compte vidé)", k["obj_perdus"], TH["warn"]),
@@ -830,15 +835,24 @@ def rapport(data, k, flux):
             txt(c, W - m - 14, y - 36 - i * 13.5, v, 7.8, "FB", TH["warn"] if k["vid_nb"] else TH["fg_fort"], "r")
         y -= hs + 8
         nv = max(0, min(len(vid_rows), int((y - 40 - 64 - 60 - 46) / 14)))
-        hv = 46 + 14 * max(1, nv) + (12 if len(vid_rows) > nv else 0)
+        deux = len(vid_rows) > 8                                           # longue liste : deux colonnes
+        if deux:
+            nv = min(nv, 16, (len(vid_rows) + 1) // 2)                         # lignes par colonne
+        vus = min(len(vid_rows), nv * (2 if deux else 1))
+        hv = 46 + 14 * max(1, nv) + (12 if len(vid_rows) > vus else 0)
         carte(c, m, y - hv, cw, hv, "Détail des comptes vidés")
-        if vid_rows:
+        if vid_rows and deux:
+            for i in (0, 1):
+                table(c, m + 10 + i * (cw / 2), y - 24, [("Date", 105, "l"), ("Compte", 80, "l"),
+                                                         ("Argent perdu", cw / 2 - 210, "r")],
+                      vid_rows[:vus][i * nv:(i + 1) * nv], size=7.2, rh=14)
+        elif vid_rows:
             table(c, m + 10, y - 24, [("Date", 130, "l"), ("Compte", 140, "l"), ("Argent perdu", cw - 290, "r")],
                   vid_rows[:nv], size=7.2, rh=14)
-            if len(vid_rows) > nv:
-                txt(c, m + 14, y - hv + 8, f"… et {len(vid_rows) - nv} autre(s) plus ancien(s)", 6.5, "F", TH["fg"])
         else:
             txt(c, m + 14, y - 40, "Aucun compte vidé sur la période.", 7.5, "F", TH["pos"])
+        if len(vid_rows) > vus:
+            txt(c, m + 14, y - hv + 8, f"… et {len(vid_rows) - vus} autre(s) plus ancien(s)", 6.5, "F", TH["fg"])
         y -= hv + 8
         nt = max(0, min(len(tr_rows), int((y - 40 - 64 - 46) / 14)))
         ht = 46 + 14 * max(1, nt)
