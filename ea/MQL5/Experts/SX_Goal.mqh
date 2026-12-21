@@ -262,7 +262,8 @@ void GoalTick()
       FinishGoal(false);
       return;
    }
-   // Progression 25 / 50 / 75 %
+   // Progression 25 / 50 / 75 % (suivi conservé ; seul le palier 50 % est notifié depuis 9.0.1)
+   bool was50 = g_n50;
    double prog = (bal - g_goalInit) / amount * 100.0;
    int level = 0;
    if(prog >= 75.0 && !g_n75)      { g_n75 = true; g_n50 = true; g_n25 = true; level = 75; }
@@ -271,8 +272,8 @@ void GoalTick()
    if(level > 0)
    {
       GoalSave();
-      if(PBool(P_N_PROGRESS))
-         TgInfo("🎯 Objectif : " + IntegerToString(level) + " %\n━━━━━━━━━━━━━━━━━━" +
+      if(PBool(P_N_PROGRESS) && !was50 && g_n50)
+         TgInfo("🎯 Objectif : 50 %\n━━━━━━━━━━━━━━━━━━" +
                  "\n💰 Solde : " + F2(bal) + " " + Cur() +
                  "\n🏁 Cible : " + F2(g_goalTarget) + " " + Cur() +
                  "\n📊 Reste : " + F2(g_goalTarget - bal) + " " + Cur() +

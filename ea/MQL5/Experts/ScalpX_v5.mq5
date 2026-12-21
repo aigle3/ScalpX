@@ -110,7 +110,7 @@ input long   MagicNumber = 123456;                    // Magic Number
 
 input group "══ Notifications (v5 : envoyées au bot central) ══"
 input bool   NotifyFilters = false;                   // Alertes de filtres
-input bool   NotifyProgress = true;                   // Alertes de progression (25/50/75 %)
+input bool   NotifyProgress = true;                   // Alerte de progression (50 %)
 input bool   NotifyErrors = true;                     // Alertes d'erreurs d'ordres
 
 input group "══ Divers ══"

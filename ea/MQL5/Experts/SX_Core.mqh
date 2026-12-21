@@ -3,7 +3,7 @@
 //| Noyau : variables globales, registre de paramètres (tous les     |
 //| réglages sont modifiables à chaud), persistance, presets.        |
 //+------------------------------------------------------------------+
-#define SX_VERSION   "9.0.0"
+#define SX_VERSION   "9.0.1"
 #define SX_PREFIX    "SX4_"
 #define SX_MAXQ      40
 
@@ -530,7 +530,7 @@ void InitParams()
    Reg(P_N_FILTERS, "n_filters", "Alertes globales des filtres", G_NOTIF, PT_BOOL, NotifyFilters ? 1 : 0, 0, 1, 1, "",
        "Une seule alerte quand les filtres bloquent / quand tout repasse au vert. Le détail est dans le bot (🧭 Filtres).");
    Reg(P_N_PROGRESS, "n_progress", "Progression de l'objectif", G_NOTIF, PT_BOOL, NotifyProgress ? 1 : 0, 0, 1, 1, "",
-       "Messages à 25 %, 50 % et 75 % de l'objectif.");
+       "Message à 50 % de l'objectif.");
    Reg(P_N_ERRORS, "n_errors", "Erreurs d'ordres", G_NOTIF, PT_BOOL, NotifyErrors ? 1 : 0, 0, 1, 1, "",
        "Message en cas d'échecs d'ordres répétés.");
 
