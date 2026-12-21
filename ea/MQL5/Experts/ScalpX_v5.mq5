@@ -8,7 +8,7 @@
 //|   SX_Trade.mqh     état, indicateurs, lots/grille/TP, exécution  |
 //|   SX_Filters.mqh   filtres (ATR, Prix/EMA, Volume, Heure, M1/M15)|
 //|   SX_Goal.mqh      objectif, risque, session, dépôts/retraits    |
-//|   SX_Archi.mqh     [ARCHI] fichiers, commandes, états, 500, créneaux|
+//|   SX_Archi.mqh     [ARCHI] fichiers, commandes, états, seuil, créneaux|
 //|   SX_Commands.mqh  textes et actions des commandes du bot        |
 //|   SX_FilterBoard.mqh  tableau des filtres (dont News) + alerte   |
 //|   SX_Journal.mqh   rapport du jour, journal des filtres          |
@@ -20,7 +20,7 @@
 #property description "ScalpX v6.1.0 — EMA 10/20 + grille ATR + TP commun + filtres multi-timeframe, pilotage par bot central (fichiers)"
 
 // [SEUIL500] début : TEST UNIQUEMENT (test B-3 de la checklist). Décommenter pour simuler un glissement de 2.0 (devise du compte)
-// sur le solde final de la clôture à 500 → événement CLOTURE_500_SOUS_SEUIL. Laisser commenté en production.
+// sur le solde final de la clôture au seuil d'arrêt → événement CLOTURE_500_SOUS_SEUIL. Laisser commenté en production.
 //#define SX_TEST_GLISSEMENT 2.0
 // [SEUIL500] fin
 

@@ -65,8 +65,8 @@ class Statut(BaseModel):
     objectif_depart: float = 0.0
     objectif_cible: float = 0.0
     objectif_progression: float = 0.0
-    seuil_arret: float = 500.0
-    seuil_reprise: float = 125.0
+    seuil_arret: float = 0.0            # 0 = pas encore donné par l'EA (Bot 4.28.3 : plus de 500 / 125 supposés)
+    seuil_reprise: float = 0.0
     seuil500_actif: bool = True
     prochain_creneau: str = ""
     mode_continu: bool = False               # EA 7.8.0 : objectif lancé quand tous les filtres sont OK à la clôture M5
@@ -113,7 +113,7 @@ class Statut(BaseModel):
 
     def to_retire(self) -> float:
         """Montant à retirer en ARRET_500 : solde − seuil de reprise (0 sinon)."""
-        if self.etat != "ARRET_500":
+        if self.etat != "ARRET_500" or self.seuil_arret <= 0:
             return 0.0
         return max(0.0, self.solde - self.seuil_reprise)
 

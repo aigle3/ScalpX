@@ -58,7 +58,7 @@ class Timing(BaseModel):
     deploy_retry_min: int = 15
     restarts_per_hour: int = 3
     muet_restart_s: int = 300              # terminal lancé mais EA muet (aucun heartbeat) depuis ce délai : relance forcée (0 = jamais)
-    park_at_500: bool = True               # Bot 4.15.0 : compte à 500 (ARRET_500, rien d'ouvert, solde ≥ seuil) → terminal arrêté
+    park_at_500: bool = True               # Bot 4.15.0 : compte au seuil d'arrêt (ARRET_500, rien d'ouvert, solde ≥ seuil) → terminal arrêté
     park_low_capital: bool = True          # Bot 4.17.0 : capital insuffisant (solde < seuil de reprise, rien d'ouvert) → terminal arrêté (🟧)
     park_delay_s: int = 120                # … après ce délai de stabilité (notifications parties)
     park_low_probe_s: int = 1800           # Bot 4.18.1 : garé 🟧 (capital insuffisant) : relancé pour vérifier toutes les 30 min
@@ -94,7 +94,7 @@ class Reports(BaseModel):
     daily_hour: int = 22
     timezone: str = "Europe/Paris"         # fuseau du rapport quotidien
     history_days: int = 30
-    withdraw_reminder_hour: int = 10       # rappel quotidien des comptes à 500 qui attendent un retrait (-1 = jamais)
+    withdraw_reminder_hour: int = 10       # rappel quotidien des comptes au seuil d'arrêt qui attendent un retrait (-1 = jamais)
 
 
 class Weekend(BaseModel):

@@ -4,7 +4,7 @@
 //|                                                                  |
 //| Actif seulement dans le testeur avec l'input BacktestId. Le      |
 //| robot y joue la VRAIE stratégie : créneaux, objectif, fenêtre    |
-//| d'entrée, coupures, seuil 500 (retrait simulé jusqu'au seuil de  |
+//| d'entrée, coupures, seuil d'arrêt (retrait simulé jusqu'au seuil de  |
 //| reprise), filtres dont News (calendrier exporté par les comptes  |
 //| réels), labo des filtres (scénarios virtuels). Spread : ticks    |
 //| réels du broker. Commission / slippage du labo : mesurés en réel.|
@@ -192,7 +192,7 @@ void BtNewsTick()
 bool BtPreInit()
 {
    // 7.12.0 : aussi dans le testeur MT5 lancé à la main (BacktestId vide) : même moteur (vraie stratégie : créneaux ou mode
-   // continu, objectif, seuil 500…), réglages = paramètres du test (.set), aucun fichier écrit, résultat dans le rapport MT5
+   // continu, objectif, seuil d'arrêt…), réglages = paramètres du test (.set), aucun fichier écrit, résultat dans le rapport MT5
    g_bt = (MQLInfoInteger(MQL_TESTER) != 0);
    if(!g_bt) return false;
    g_btManual = (BacktestId == "");
@@ -263,7 +263,7 @@ void BtInit()
            IntegerToString(g_bcN) + ",\"note\":\"" + JsonEsc(g_btNote) + "\",\"labo_seul\":" + BoolS(g_btLaboOnly) + ",\"solde\":" + NumS(g_btStart) + ",\"version\":\"" + SX_VERSION + "\"}");
 }
 
-// Retrait simulé au seuil 500 (le robot reprend ensuite au seuil de reprise) ; recharge si le solde passe sous la reprise
+// Retrait simulé au seuil d'arrêt (le robot reprend ensuite au seuil de reprise) ; recharge si le solde passe sous la reprise
 void BtCash()
 {
    if(st_posCount > 0 || g_phase500) return;
@@ -453,7 +453,7 @@ void BtDeinit(int reason)
    if(!g_bt) return;
    if(g_btManual)                                    // 7.12.0 : résumé dans le journal du testeur (onglet Journal)
       Log("Backtest terminé : " + IntegerToString(g_btGoals) + " objectif(s) lancé(s), " + IntegerToString(g_btWon) + " atteint(s), " +
-          IntegerToString(g_btCancel) + " annulé(s), " + IntegerToString(g_btCut) + " coupé(s), cycles 500 : " + IntegerToString(g_cycle) +
+          IntegerToString(g_btCancel) + " annulé(s), " + IntegerToString(g_btCut) + " coupé(s), cycles au seuil d'arrêt : " + IntegerToString(g_cycle) +
           ", retraits " + DoubleToString(g_btWd, 2) + ", recharges " + DoubleToString(g_btDep, 2) + " (" + IntegerToString(g_btReloads) +
           "), drawdown max " + DoubleToString(g_btMaxDD, 1) + " %, stop-out " + IntegerToString(g_btStopOuts));
    EvFlushPending();

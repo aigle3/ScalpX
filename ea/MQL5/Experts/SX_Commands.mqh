@@ -55,7 +55,7 @@ string StatusText()
    s += "\n\n📅 SESSION\n   Trades : " + IntegerToString(tot) + " (✅ " + IntegerToString(g_sesWins) + " / ❌ " + IntegerToString(g_sesLosses) + ")" +
         " | Résultat : " + Sgn(g_sesProfit) + " " + Cur();
    // [ARCHI] début
-   s += "\n\n🏛️ ARCHITECTURE\n   État : " + StateName(g_state) + " · cycle " + IntegerToString(g_cycle) + (g_maint ? " · ⚙️ maintenance" : "") + (g_phase500 ? " · 🔒 clôture 500" : "") +
+   s += "\n\n🏛️ ARCHITECTURE\n   État : " + StateLabel(g_state) + " · cycle " + IntegerToString(g_cycle) + (g_maint ? " · ⚙️ maintenance" : "") + (g_phase500 ? " · 🔒 clôture au seuil d'arrêt" : "") +
         "\n   Prochain créneau : " + NextSlotText();
    // [ARCHI] fin
    return s;

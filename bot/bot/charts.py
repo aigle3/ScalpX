@@ -43,8 +43,8 @@ def _style(ax, title: str) -> None:
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %H:%M"))
 
 
-def balance_chart(rows: Sequence, title: str, seuil_arret: float = 500.0, seuil_reprise: float = 125.0) -> bytes | None:
-    """Solde / equity d'un compte avec les seuils 125 et 500. None si pas assez de points."""
+def balance_chart(rows: Sequence, title: str, seuil_arret: float = 0.0, seuil_reprise: float = 0.0) -> bytes | None:
+    """Solde / equity d'un compte avec les seuils réglés (0 = inconnu : pas de ligne). None si pas assez de points."""
     if len(rows) < 2:
         return None
     rows = thin(rows)
@@ -53,8 +53,10 @@ def balance_chart(rows: Sequence, title: str, seuil_arret: float = 500.0, seuil_
     fig.patch.set_facecolor("#0e1422")
     ax.plot(ts, [r["balance"] for r in rows], color="#26c281", linewidth=1.8, label="Solde")
     ax.plot(ts, [r["equity"] for r in rows], color="#42a5f5", linewidth=1.0, alpha=0.8, label="Equity")
-    ax.axhline(seuil_arret, color="#ffa726", linestyle="--", linewidth=1, label=f"Arrêt {seuil_arret:.0f}")
-    ax.axhline(seuil_reprise, color="#ef5350", linestyle=":", linewidth=1, label=f"Reprise {seuil_reprise:.0f}")
+    if seuil_arret > 0:
+        ax.axhline(seuil_arret, color="#ffa726", linestyle="--", linewidth=1, label=f"Arrêt {seuil_arret:.0f}")
+    if seuil_reprise > 0:
+        ax.axhline(seuil_reprise, color="#ef5350", linestyle=":", linewidth=1, label=f"Reprise {seuil_reprise:.0f}")
     _style(ax, title)
     _datefmt(ax, rows[-1]["ts"] - rows[0]["ts"])
     ax.legend(facecolor="#0e1422", edgecolor="#2a3650", labelcolor="#e2e8f0", fontsize=8)

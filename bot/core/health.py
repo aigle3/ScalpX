@@ -23,13 +23,13 @@ class Health:
 
 
 def low_capital(st: Statut) -> bool:
-    """Solde sous le seuil de reprise (125 par défaut) : le robot ne peut pas faire tourner son cycle."""
+    """Solde sous le seuil de reprise : le robot ne peut pas faire tourner son cycle."""
     return st.seuil_reprise > 0 and st.solde < st.seuil_reprise
 
 
 def diagnose(inst: Instance, st: Statut | None, running: bool, cfg: Config, now: float | None = None,
              folder_ok: bool = True) -> Health:
-    """🟢 processus + heartbeat récent ; 🟠 anomalie ; 🔴 pas de processus ; ⚙️ maintenance ; 🔒 clôture 500."""
+    """🟢 processus + heartbeat récent ; 🟠 anomalie ; 🔴 pas de processus ; ⚙️ maintenance ; 🔒 clôture au seuil d'arrêt."""
     now = now if now is not None else time.time()
     if inst.desired_state == ARCHIVE:
         return Health(OFF, "ARCHIVE", ["archivée"])
@@ -49,7 +49,7 @@ def diagnose(inst: Instance, st: Statut | None, running: bool, cfg: Config, now:
         age = "aucun heartbeat" if st is None else f"heartbeat vieux de {int(st.age_s(now))} s"
         return Health(O, "MUET", [age])
     if st.phase_cloture500:
-        return Health(LOCK, "CLOTURE500", [f"clôture à {st.seuil_arret:.0f} en cours"])
+        return Health(LOCK, "CLOTURE500", ["clôture " + (f"à {st.seuil_arret:.0f}" if st.seuil_arret > 0 else "au seuil d'arrêt") + " en cours"])
     reasons: list[str] = []
     code = "OK"
     if not st.connecte:

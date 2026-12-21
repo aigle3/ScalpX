@@ -21,6 +21,12 @@ from storage.db import DEMARRE, MAINTENANCE, Database, Instance
 from . import base as basemod
 from .manager import InstanceManager
 
+
+def _etat(code: str) -> str:
+    """État de l'EA en clair (code interne ARRET_500 → « arrêt au seuil »)."""
+    return "arrêt au seuil" if code == "ARRET_500" else code
+
+
 log = logging.getLogger(__name__)
 
 # états d'affichage de la progression
@@ -163,7 +169,7 @@ class DeployManager:
                 log.exception("affichage de la progression")
 
     async def _wait_flat(self, inst: Instance) -> bool:
-        """Attend 0 position de l'EA et aucune clôture 500 en cours (délai configurable)."""
+        """Attend 0 position de l'EA et aucune clôture au seuil d'arrêt en cours (délai configurable)."""
         t0 = time.monotonic()
         end = t0 + self.cfg.timing.maintenance_wait_s
         shown = -1.0
@@ -205,7 +211,7 @@ class DeployManager:
                     if pre_etat is None or (st.etat == pre_etat and st.cycle == pre_cycle):
                         self.last_version = st.version or version
                         return True, ""
-                    return False, f"état/cycle modifiés ({pre_etat}/{pre_cycle} → {st.etat}/{st.cycle})"
+                    return False, f"état/cycle modifiés ({_etat(pre_etat)}/{pre_cycle} → {_etat(st.etat)}/{st.cycle})"
                 last += ", terminal pas encore connecté au serveur"
             await asyncio.sleep(1.0)
         return False, f"heartbeat du nouvel EA non reçu ({last})"
@@ -411,7 +417,7 @@ class DeployManager:
         for inst, r in zip(insts, stops):
             if isinstance(r, Exception):
                 r = f"erreur : {r}"
-            if r == "attente_cloture":                                    # clôture 500 en cours : ce compte n'est pas touché
+            if r == "attente_cloture":                                    # clôture au seuil d'arrêt en cours : ce compte n'est pas touché
                 await self.cmdq.send_and_wait(inst.id, "MAINTENANCE_OFF", timeout=self.cfg.timing.ack_timeout_s)
                 self.db.set_desired(inst.id, DEMARRE)
                 outcomes[inst.id] = DeployOutcome(inst.id, "waiting", "clôture au seuil d'arrêt en cours")
@@ -472,7 +478,7 @@ class DeployManager:
                     if st.connecte:
                         pe, pc = pre[inst.id]
                         if pe is not None and (st.etat != pe or st.cycle != pc):
-                            res = DeployOutcome(inst.id, "failed", f"état/cycle modifiés ({pe}/{pc} → {st.etat}/{st.cycle})")
+                            res = DeployOutcome(inst.id, "failed", f"état/cycle modifiés ({_etat(pe)}/{pc} → {_etat(st.etat)}/{st.cycle})")
                         else:
                             v = st.version or version
                             self.sync_set(inst)

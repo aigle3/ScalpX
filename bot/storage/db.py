@@ -1,4 +1,4 @@
-"""Registre SQLite : instances, état souhaité, historique (soldes, cycles, clôtures 500, retraits,
+"""Registre SQLite : instances, état souhaité, historique (soldes, cycles, clôtures au seuil d'arrêt, retraits,
 événements, versions de l'EA, déploiements). Aucun mot de passe n'est jamais stocké ici."""
 from __future__ import annotations
 

@@ -7,6 +7,11 @@ from typing import Iterable
 
 from core.summary import FILTER_LABELS, SORT_LABELS, AccountView, Totals
 
+def state_name(st) -> str:
+    """Bot 4.28.3 : état de l'EA en clair (le code interne ARRET_500 n'est plus affiché)."""
+    return f"ARRÊT {at_limit([st]).upper()}" if st.etat == "ARRET_500" else st.etat
+
+
 def state_tag(st) -> str:
     """Étiquette d'état d'une ligne de compte. Bot 4.28.2 : 🏁 + seuil d'arrêt réglé sur le compte (avant : « 500 » en dur)."""
     if st.etat == "ARRET_500":
@@ -56,14 +61,14 @@ PARKED = ("PARK", "PARKLOW")
 
 
 def is_parked(v: AccountView) -> bool:
-    """Bot 4.17.1 : terminal garé (🅿️ 500 / 🟧 capital insuffisant) : son dernier statut est celui d'avant l'arrêt."""
+    """Bot 4.17.1 : terminal garé (🅿️ seuil d'arrêt / 🟧 capital insuffisant) : son dernier statut est celui d'avant l'arrêt."""
     return getattr(v.health, "code", "") in PARKED
 
 
 def home_line(v: AccountView, label_w: int = 10) -> str:
     """Ligne compacte de l'accueil : icône, nom, solde, barre.
-    Objectif en cours sur ce compte → barre de l'objectif (🎯) ; sinon → progression vers le seuil d'arrêt (500).
-    Compte garé : jamais de 🎯 (ancien statut), progression vers 500."""
+    Objectif en cours sur ce compte → barre de l'objectif (🎯) ; sinon → progression vers le seuil d'arrêt.
+    Compte garé : jamais de 🎯 (ancien statut), progression vers le seuil d'arrêt."""
     name = v.inst.label[:label_w].ljust(label_w)
     if v.st is None:
         return f"{v.health.icon} {name} {'—':>9}"
@@ -180,7 +185,7 @@ def trading_block(views: list[AccountView], now: float) -> list[str]:
     npos = sum(s.positions for s in sts)
     nacc = sum(1 for s in sts if s.positions > 0)
     flot = sum(s.flottant_ea for s in sts)
-    # titre : un compte en objectif l'emporte ; « arrêt à 500 » seulement si tous les comptes y sont (sinon ligne 🏁 dédiée)
+    # titre : un compte en objectif l'emporte ; « arrêt au seuil d'arrêt » seulement si tous les comptes y sont (sinon ligne 🏁 dédiée)
     pick = ([s for s in sts if s.objectif_actif] or [s for s in sts if s.etat != "ARRET_500"] or sts)
     head, stopped = _head(min(pick, key=lambda s: (str(s.id), s.login)), npos)      # Bot 4.9.1 : compte stable
     lines = [head]
@@ -262,7 +267,7 @@ def due_withdrawals(views: list[AccountView]) -> list[AccountView]:
 
 def withdraw_text(views: list[AccountView], history: list, total_all: float, total_30: float, since: dict[str, int],
                   cur: str, now: float, labels: dict[str, str], near_pct: float = 0.8) -> str:
-    """💸 Retraits : comptes à 500 (montant, depuis quand), comptes bientôt à 500, derniers retraits."""
+    """💸 Retraits : comptes au seuil d'arrêt (montant, depuis quand), comptes bientôt au seuil d'arrêt, derniers retraits."""
     lines = ["💸 <b>Retraits</b>", ""]
     due = due_withdrawals(views)
     lim = at_limit([v.st for v in views if not is_parked(v)] or [v.st for v in views])
@@ -450,7 +455,7 @@ def mode_line(views: list[AccountView], now: float) -> str:
 def home_text(views: list[AccountView], t: Totals, vps: dict[str, float], cur: str, bot_v: str, ea_v: str,
               update_pending: bool, data_age_s: float | None, now: float, max_lines: int = 40,   # Bot 3.4.0 : tous les comptes (40 tient dans un message)
               extra_alerts: list[str] | None = None, weekend: str = "") -> str:
-    """Accueil compact : état du trading, argent, alertes, puis une ligne par compte (objectif 🎯 ou vers 500).
+    """Accueil compact : état du trading, argent, alertes, puis une ligne par compte (objectif 🎯 ou vers le seuil d'arrêt).
     Bot 4.21.0 : `weekend` (bandeau) → terminaux fermés : l'état affiché est le dernier connu (heure de ces statuts)."""
     c = "" if t.currency_mixed else cur
     live = [v for v in views if not is_parked(v)]            # Bot 4.17.1 : comptes garés hors état du trading / objectif
@@ -525,7 +530,7 @@ def list_text(page_views: list[AccountView], total: int, page: int, pages: int, 
 
 
 def account_line(v: AccountView, label_w: int = 10) -> str:
-    """Une ligne du bloc <pre> : icône, nom, solde, positions, barre vers 500, cycle, version obsolète."""
+    """Une ligne du bloc <pre> : icône, nom, solde, positions, barre vers le seuil d'arrêt, cycle, version obsolète."""
     name = v.inst.label[:label_w].ljust(label_w)
     if v.st is None:
         return f"{v.health.icon} {name} {'—':>9}"
@@ -542,7 +547,7 @@ def account_card(v: AccountView, withdrawn: float, closures: int, now: float | N
     i, st = v.inst, v.st
     head = f"{v.health.icon} <b>{esc(i.label)}</b> · {i.login}\n<code>{esc(i.server)}</code>"
     lines = [head, ""]
-    lines.append(f"État souhaité : <b>{i.desired_state}</b>" + (f" · EA : <b>{st.etat}</b>" if st else ""))
+    lines.append(f"État souhaité : <b>{i.desired_state}</b>" + (f" · EA : <b>{state_name(st)}</b>" if st else ""))
     if v.health.reasons:
         lines.append("⚠️ " + " ; ".join(esc(r) for r in v.health.reasons))
     if st is None:
@@ -552,7 +557,7 @@ def account_card(v: AccountView, withdrawn: float, closures: int, now: float | N
     lines += [
         f"💰 Solde {money(st.solde, cur)} · Equity {money(st.equity, cur)}",
         f"📊 Flottant EA {money(st.flottant_ea, cur, True)} · Jour {money(st.day_realized() if day is None else day, cur, True)}",
-        f"🎯 Vers {st.seuil_arret:.0f} : {bar(st.progress500(), 10)} {st.progress500() * 100:.0f}% "
+        f"🎯 Vers {stop_limit([st]) or 'le seuil d’arrêt'} : {bar(st.progress500(), 10)} {st.progress500() * 100:.0f}% "
         f"(solde+flottant {money(st.solde_plus_flottant_ea, cur)})",
         f"📌 {st.positions} position(s) · {st.ordres} ordre(s) · cycle {st.cycle} · "
         + ("🔁 mode continu" if st.mode_continu else "🕐 mode créneaux"),

@@ -1,6 +1,6 @@
 # ScalpX v5 — checklist de tests avant mise en production
 
-**Tout se fait sur COMPTE DÉMO.** Pour déclencher vite les cas 500, abaisse les seuils dans les entrées de l'EA
+**Tout se fait sur COMPTE DÉMO.** Pour déclencher vite les cas du seuil d'arrêt, abaisse les seuils dans les entrées de l'EA
 (clic droit sur le graphique → *Expert Advisors → Propriétés → Entrées*) : par ex. `SeuilArret = solde + 2`.
 Les « Vérification » indiquent où lire la preuve : **Telegram** (fiche/notifications), **statut** (`Common\Files\statut_<id>.json`),
 **journal** (onglet *Experts* de MT5, ou `<instance>\MQL5\Logs`), **log bot** (`data\logs\bot.log`).
@@ -20,17 +20,17 @@ Légende : ☐ à faire · OK / KO à noter à la main.
 | A4 | Aucune trace de Telegram/WebRequest | `grep -il -e WebRequest -e api.telegram *.mq5 *.mqh` dans le dossier de l'EA | Aucun résultat (les entrées `Telegram*` restent pour la compatibilité du `.set`, marquées « OBSOLÈTE ») | Console | ☐ |
 | A5 | Mécanisme du 1 % inchangé | Lancer un objectif `+1%` (créneau, ou fiche compte → **🧰 Commandes EA** → Objectif) sur la démo | Clôture anticipée comme avant : l'EA ferme tout dès que `equity − départ ≥ montant`, vérifie le solde, sinon continue | Journal + événement `OBJECTIF_ATTEINT` | ☐ |
 
-## B. EA — clôture anticipée à 500
+## B. EA — clôture anticipée au seuil d'arrêt
 
 | # | Test | Procédure | Résultat attendu | Vérification | OK/KO |
 |---|---|---|---|---|---|
 | B1 | Cycles complets (remplace le backtest) | Voir B2 puis C2 : clôture → arrêt → « retrait » → reprise | Cycle visible en démo, **aucune ouverture en ARRET_500** | Fiche compte, historique des événements | ☐ |
-| B2 | Clôture 500 réussie | Démo avec une série ouverte ; régler `SeuilArret = solde + 1.5` ; attendre que solde + flottant EA l'atteigne | Toutes les positions de l'EA fermées ; solde final ≥ seuil → état `ARRET_500` ; notifications 🔒 puis 🏁 (solde final, montant à retirer) ; événement `CLOTURE_500_OK` | Telegram, `statut.etat = ARRET_500`, `data\scalpx.db` (bouton **📤 Export** → closures500) | ☐ |
-| B3 | Clôture terminée sous 500 (glissement simulé) | Sur le compte démo de test uniquement : dans `ScalpX_v5.mq5` décommenter `//#define SX_TEST_GLISSEMENT 2.0`, compiler dans un dossier à part, puis (Arrêter le compte → remplacer `MQL5\Experts\ScalpX_v5.ex5` de l'instance → Lancer). Refaire B2 | Notification ↩️ « clôture terminée sous 500, il manque … » ; événement `CLOTURE_500_SOUS_SEUIL` ; l'EA **reprend** (objectif « =500 » armé) ; plus tard retour à la normale | Telegram + journal. **Remettre l'`.ex5` de BASE ensuite** (Arrêter → copier → Lancer) | ☐ |
+| B2 | Clôture au seuil d'arrêt réussie | Démo avec une série ouverte ; régler `SeuilArret = solde + 1.5` ; attendre que solde + flottant EA l'atteigne | Toutes les positions de l'EA fermées ; solde final ≥ seuil → état `ARRET_500` ; notifications 🔒 puis 🏁 (solde final, montant à retirer) ; événement `CLOTURE_500_OK` | Telegram, `statut.etat = ARRET_500`, `data\scalpx.db` (bouton **📤 Export** → closures500) | ☐ |
+| B3 | Clôture terminée sous le seuil d'arrêt (glissement simulé) | Sur le compte démo de test uniquement : dans `ScalpX_v5.mq5` décommenter `//#define SX_TEST_GLISSEMENT 2.0`, compiler dans un dossier à part, puis (Arrêter le compte → remplacer `MQL5\Experts\ScalpX_v5.ex5` de l'instance → Lancer). Refaire B2 | Notification ↩️ « clôture terminée sous le seuil d'arrêt, il manque … » ; événement `CLOTURE_500_SOUS_SEUIL` ; l'EA **reprend** (objectif « =500 » armé) ; plus tard retour à la normale | Telegram + journal. **Remettre l'`.ex5` de BASE ensuite** (Arrêter → copier → Lancer) | ☐ |
 | B4 | Aucune ouverture pendant la clôture | Pendant B2, entre 🔒 et 🏁 | 0 nouvelle position, 0 ordre en attente ; aucun nouveau deal dans l'historique du compte | Historique MT5, `statut.positions/ordres` | ☐ |
-| B5 | 1 % et 500 en même temps | Objectif +1 % actif et `SeuilArret` réglé pour être franchi au même tick que la cible du 1 % | **Une seule** séquence de clôture, aucune erreur « position introuvable », puis la vérification des 500 s'applique | Journal MT5 (une seule série de fermetures) + événements | ☐ |
+| B5 | 1 % et seuil d'arrêt en même temps | Objectif +1 % actif et `SeuilArret` réglé pour être franchi au même tick que la cible du 1 % | **Une seule** séquence de clôture, aucune erreur « position introuvable », puis la vérification du seuil d'arrêt s'applique | Journal MT5 (une seule série de fermetures) + événements | ☐ |
 | B6 | Kill du terminal pendant la clôture | Juste après 🔒, tuer `terminal64.exe` de l'instance (Gestionnaire des tâches, colonne *Chemin*) | Le watchdog relance (sans /config). Au redémarrage : s'il reste des positions et solde + flottant ≥ seuil → la clôture recommence ; si 0 position et solde ≥ seuil → `ARRET_500` | Telegram (🔴 relancé, puis 🔒/🏁) | ☐ |
-| B7 | Solde ≥ 500 → pas d'ouverture, même en ACTIF | Compte à 0 position, `SeuilArret` réglé sous le solde | L'EA passe en `ARRET_500` et n'ouvre rien | `statut.etat`, historique | ☐ |
+| B7 | Solde ≥ seuil d'arrêt → pas d'ouverture, même en ACTIF | Compte à 0 position, `SeuilArret` réglé sous le solde | L'EA passe en `ARRET_500` et n'ouvre rien | `statut.etat`, historique | ☐ |
 | B8 | Autres positions intactes | Ouvrir à la main une position (magic 0) pendant B2 | Cette position n'est **jamais** fermée par l'EA (filtre magic 123456) | Historique MT5 | ☐ |
 
 ## C. EA — machine à états
@@ -74,7 +74,7 @@ Légende : ☐ à faire · OK / KO à noter à la main.
 | # | Test | Procédure | Résultat attendu | Vérification | OK/KO |
 |---|---|---|---|---|---|
 | F1 | Arrêt propre | Fiche → **🛑 Arrêter** → confirmer (avec une position ouverte) | Terminal fermé ; positions toujours ouvertes chez le broker | Appli mobile / web du broker | ☐ |
-| F2 | Arrêt pendant une clôture 500 | Lancer B2, puis **Arrêter** aussitôt | Le bot attend la fin de la clôture (≤ `close500_wait_max_s`) avant `FERMER_TERMINAL` ; « Forcer » possible | Tableau de bord, journal | ☐ |
+| F2 | Arrêt pendant une clôture au seuil d'arrêt | Lancer B2, puis **Arrêter** aussitôt | Le bot attend la fin de la clôture (≤ `close500_wait_max_s`) avant `FERMER_TERMINAL` ; « Forcer » possible | Tableau de bord, journal | ☐ |
 | F3 | Terminal tué → watchdog, 3/heure | Tuer l'instance 4 fois en 1 h | Relances 1 à 3 automatiques (🔴 puis 🟢) ; la 4e **n'est pas** relancée, alerte « 3 relances en 1 h » | Telegram, log bot | ☐ |
 | F4 | Arrêt volontaire | **Arrêter** (état ARRETE) | **Pas** de relance par le watchdog | Tableau de bord ⚪ | ☐ |
 | F5 | Algo trading / déconnexion | Désactiver le bouton *Algo Trading* ; puis bloquer le terminal dans le pare-feu | Icône 🟠 avec la raison (algo désactivé / déconnecté) | Tableau de bord | ☐ |

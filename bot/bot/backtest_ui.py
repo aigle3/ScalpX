@@ -94,7 +94,8 @@ class ManualSettings:
             hi = float(v.get("seuil_arret", "") or 0)
         except ValueError:
             hi = 0.0
-        return (lo if lo > 0 else 200.0), (hi if hi > 0 else 500.0)
+        from core.params import DEFAULTS                     # réglage absent d'un vieux preset : défaut de l'EA
+        return (lo if lo > 0 else float(DEFAULTS["seuil_reprise"])), (hi if hi > 0 else float(DEFAULTS["seuil_arret"]))
 
     def lo_hi(self) -> tuple[float, float]:
         plo, phi = self.preset_lo_hi()

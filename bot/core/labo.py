@@ -1,7 +1,7 @@
 """Séries virtuelles de l'optimiseur (EA 7.7.0) : lecture et statistiques des objectifs virtuels.
 
 Dans le backtest de l'optimiseur, l'EA joue en parallèle les réglages actuels (« miroir »), un témoin et les variantes ;
-chaque fin d'objectif virtuel est un événement LABO_SERIE (res : atteint, 500, coupe, annule, sl, liquide, saute),
+chaque fin d'objectif virtuel est un événement LABO_SERIE (res : atteint, « 500 » = seuil d'arrêt, coupe, annule, sl, liquide, saute),
 rangé dans la table « labo » sous l'identifiant bt_<numéro du backtest>.
 En réel, l'EA n'envoie plus que LABO_ETAT (slippage et commission mesurés sur les vrais ordres, repris par les backtests).
 """

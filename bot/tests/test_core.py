@@ -58,8 +58,10 @@ def test_progress_et_retrait():
     s3 = Statut(solde_plus_flottant_ea=206.19, seuil_arret=500, seuil_reprise=200)
     assert abs(s3.progress500() - 6.19 / 300) < 1e-9          # 200 = 0 %, 500 = 100 %
     assert Statut(solde_plus_flottant_ea=150, seuil_arret=500, seuil_reprise=200).progress500() == 0.0
-    s2 = Statut(solde=503.2, etat="ARRET_500", seuil_reprise=125)
+    s2 = Statut(solde=503.2, etat="ARRET_500", seuil_arret=500, seuil_reprise=125)
     assert abs(s2.to_retire() - 378.2) < 1e-9
+    s4 = Statut(solde=503.2, solde_plus_flottant_ea=503.2, etat="ARRET_500")        # Bot 4.28.3 : seuils inconnus → rien de supposé
+    assert s4.to_retire() == 0 and s4.progress500() == 0
 
 
 def test_commandes_une_par_fichier_ordre_croissant(tmp_path: Path):
@@ -187,7 +189,7 @@ def _inst(state=DEMARRE):
 def test_diagnostic_croise(cfg):
     now = time.time()
     ok = Statut(id="1_a", connecte=True, algo_terminal=True, algo_ea=True, nb_graphiques_ea=1, devise="EUR", ts=int(now),
-                solde=300.0)
+                solde=300.0, seuil_arret=500, seuil_reprise=125)
     assert diagnose(_inst(), ok, True, cfg, now).icon == "🟢"
     d = diagnose(_inst(), ok.model_copy(update={"solde": 0.0}), True, cfg, now)          # sous le seuil de reprise (125)
     assert d.icon == "🟠" and d.code == "CAPITAL" and "0.00 EUR (minimum 125 EUR)" in d.reasons[0]
@@ -340,13 +342,13 @@ def test_capital_insuffisant_notifie_une_fois_avec_son(cfg, db, tmp_path):
     mon = Monitor(cfg, db, sr, None, emit)
     mon.events = type("E", (), {"drain": lambda self, iid: []})()
     now = time.time()
-    sr.s = Statut(id="1_a", solde=0.0, devise="EUR", ts=int(now))
+    sr.s = Statut(id="1_a", solde=0.0, devise="EUR", seuil_arret=500, seuil_reprise=125, ts=int(now))
     import asyncio
     for _ in range(3):
         mon.poll_status(now)
         asyncio.run(mon.poll_events())
     assert len(sent) == 1 and sent[0].prio == 2 and "CAPITAL INSUFFISANT" in sent[0].text and "0.00 EUR" in sent[0].text
-    sr.s = Statut(id="1_a", solde=200.0, devise="EUR", ts=int(now))
+    sr.s = Statut(id="1_a", solde=200.0, devise="EUR", seuil_arret=500, seuil_reprise=125, ts=int(now))
     mon.poll_status(now)
     asyncio.run(mon.poll_events())
     assert len(sent) == 2 and "CAPITAL SUFFISANT" in sent[1].text

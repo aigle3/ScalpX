@@ -3,7 +3,7 @@
 Un essai = un événement OBJECTIF_AUTO (« 🎯 Créneau 9:30 : objectif +1.00 % lancé. »), puis sa fin sur le même compte :
   - OBJECTIF_ATTEINT          → gagné (profit, durée, drawdown max lus dans le texte) ;
   - NOTIF « STOP LOSS D'URGENCE » → perdu (perte lue dans le texte) ;
-  - arrêt à 500 (CLOTURE_500_OK / ARRET_500) → gagné (l'objectif est absorbé par la clôture à 500) ;
+  - arrêt au seuil d'arrêt (CLOTURE_500_OK / ARRET_500) → gagné (l'objectif est absorbé par la clôture au seuil d'arrêt) ;
   - OBJECTIF_ANNULE (EA 6.6.0 : aucune série ouverte dans la fenêtre d'entrée) ou OBJECTIF_COUPE (EA 7.0.0 : heure de
     coupure) → annulé (hors taux, compté à part) ;
   - nouvel OBJECTIF_AUTO sans fin connue, ou rien encore → interrompu / en cours (exclus des taux).

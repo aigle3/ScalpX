@@ -3,7 +3,7 @@
 //| Noyau : variables globales, registre de paramètres (tous les     |
 //| réglages sont modifiables à chaud), persistance, presets.        |
 //+------------------------------------------------------------------+
-#define SX_VERSION   "9.0.1"
+#define SX_VERSION   "9.0.2"
 #define SX_PREFIX    "SX4_"
 #define SX_MAXQ      40
 
@@ -74,7 +74,7 @@ enum ENUM_PID
    P_DDTHR, P_DDSTOP, P_EMSL, P_EMSLPCT, P_SESSLIM, P_SESSPCT,
    // Objectifs
    P_EARLY, P_GOALMAX, P_PROFNOTIF,
-   // [ARCHI] début : objectifs automatiques aux créneaux (P_SL_M00..P_SL_M45 = 4 masques consécutifs) et seuils 500 / 125
+   // [ARCHI] début : objectifs automatiques aux créneaux (P_SL_M00..P_SL_M45 = 4 masques consécutifs) et seuils d'arrêt / de reprise
    P_SL_ON, P_SL_PCT, P_SL_WIN, P_SL_M00, P_SL_M15, P_SL_M30, P_SL_M45, P_SEUIL_ON, P_SEUIL_ARRET, P_SEUIL_REPRISE,
    // [ARCHI] fin
    // Exécution
@@ -495,7 +495,7 @@ void InitParams()
    Reg(P_PROFNOTIF, "profnotif", "Alerte profit cumulé", G_GOAL, PT_DBL, ProfitNotifyAmount, 0, 10000, 1, "",
        "Notifie à chaque fois que le profit cumulé des trades fermés atteint ce montant (0 = désactivé).");
 
-   // [ARCHI] début : objectifs automatiques aux créneaux et seuils 500 / 125 (valeurs de départ = inputs, modifiables à chaud)
+   // [ARCHI] début : objectifs automatiques aux créneaux et seuils d'arrêt / de reprise (valeurs de départ = inputs, modifiables à chaud)
    int slotMk[4];
    SlotsMasksFromText(ObjectifAutoHeures, slotMk);
    Reg(P_SL_ON, "sl_on", "Objectif auto aux créneaux", G_GOAL, PT_BOOL, ObjectifAutoCreneaux ? 1 : 0, 0, 1, 1, "",

@@ -175,7 +175,7 @@ void WatchdogTick()
       {
          g_wdTickSent = true;
          TgQueueP("⚠️ AUCUN TICK DEPUIS " + FmtDur((double)gap / 1000.0) + "\n━━━━━━━━━━━━━━━━━━\nLe marché est censé être ouvert : flux de prix gelé ou symbole sans cotation ?" +
-                  "\n🛟 TP, objectif et seuil 500 gérés par le filet de sécurité (1 fois/s).\n👉 Si ça dure, redémarre le terminal de ce compte.", 2);
+                  "\n🛟 TP, objectif et seuil d'arrêt (" + F0(PDbl(P_SEUIL_ARRET)) + ") gérés par le filet de sécurité (1 fois/s).\n👉 Si ça dure, redémarre le terminal de ce compte.", 2);
       }
       if(gap < 20000 && g_wdTickSent) { g_wdTickSent = false; TgQueueP("✅ Les ticks reprennent.", 0); }
    }

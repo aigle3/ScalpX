@@ -25,7 +25,7 @@ refused_s           = 40     # création : compte « non connecté » pendant ce
 stop_wait_s         = 30     # attente après FERMER_TERMINAL avant kill
 launch_stagger_s    = 5      # écart entre deux relances au démarrage
 ack_timeout_s       = 20
-close500_wait_max_s = 300    # attente max d'une clôture à 500 avant un arrêt
+close500_wait_max_s = 300    # attente max d'une clôture au seuil d'arrêt avant un arrêt
 maintenance_wait_s  = 600    # déploiement : attente de 0 position
 restarts_per_hour   = 3      # watchdog : relances max par heure et par compte
 muet_restart_s      = 300    # terminal lancé mais EA muet depuis ce délai (s) : relance forcée (0 = jamais)
@@ -49,7 +49,7 @@ page_size  = 8
 daily_hour   = 22
 timezone     = "Europe/Paris"
 history_days = 30
-withdraw_reminder_hour = 10   # rappel quotidien des comptes à 500 en attente de retrait (-1 = jamais)
+withdraw_reminder_hour = 10   # rappel quotidien des comptes au seuil d'arrêt en attente de retrait (-1 = jamais)
 
 [runtime]
 lock_port = 47653

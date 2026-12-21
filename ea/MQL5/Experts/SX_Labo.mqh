@@ -17,10 +17,10 @@
 //|    mêmes prix avec d'autres réglages de filtres : même signal,   |
 //|    mêmes lots, même grille, même TP, mêmes créneaux, coupures,   |
 //|    fenêtre d'entrée, objectif, clôture anticipée, SL d'urgence   |
-//|    et seuil 500 ; spread réel, slippage (moyenne par heure) et   |
+//|    et seuil d'arrêt ; spread réel, slippage (moyenne par heure) et   |
 //|    commission mesurés sur les VRAIS ordres du compte ; stop-out  |
 //|    simulé avec la marge du broker. Chaque scénario a son propre  |
-//|    solde virtuel (cycles 500 et recharges à 125 comptés).        |
+//|    solde virtuel (cycles au seuil d'arrêt et recharges au seuil de reprise comptés).        |
 //|    Fin de chaque objectif virtuel : événement LABO_SERIE.        |
 //|                                                                  |
 //| Scénarios : 13 par défaut (réglages actuels, chaque filtre       |
@@ -76,7 +76,7 @@ struct LbScen
    //--- compte virtuel
    double   bal;
    double   start;
-   double   withdrawn;         // retiré aux cycles 500 (solde ramené au seuil de reprise)
+   double   withdrawn;         // retiré à chaque cycle au seuil d'arrêt (solde ramené au seuil de reprise)
    double   reloaded;          // rechargé après une perte sous le seuil de reprise
    int      cycles;
    int      reloads;
@@ -936,7 +936,7 @@ void LbOpen(LbScen &x, int dir, double bid, double ask)
 
 string LbJ(string k, string v, bool q = false) { return "\"" + k + "\":" + (q ? "\"" + JsonEsc(v) + "\"" : v); }
 
-// Fin de l'objectif virtuel : événement LABO_SERIE, puis cycle 500 / recharge
+// Fin de l'objectif virtuel : événement LABO_SERIE, puis cycle au seuil d'arrêt / recharge
 void LbEnd(LbScen &x, string res)
 {
    datetime now = TimeGMT();
@@ -1068,7 +1068,7 @@ void LaboOnCut(string name)
    }
 }
 
-// À chaque tick : remplissage de la grille, TP, objectif, 500, SL d'urgence, nouvelles séries
+// À chaque tick : remplissage de la grille, TP, objectif, seuil d'arrêt, SL d'urgence, nouvelles séries
 void LaboTick()
 {
    if(!g_lbOn || !g_lbWanted || g_lbN == 0 || g_lbK <= 0) return;

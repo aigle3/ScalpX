@@ -11,7 +11,7 @@
 //|  - etat_<id>.json     copie de secours de l'état et du cycle     |
 //|                                                                  |
 //|  - machine à états : ACTIF / ARRET_500 / PAUSE (+ phases en      |
-//|    mémoire : CLOTURE 500, MAINTENANCE)                           |
+//|    mémoire : CLOTURE au seuil d'arrêt, MAINTENANCE)                           |
 //|  - clôture anticipée à SeuilArret (SEUIL500)                     |
 //|  - objectif automatique +N % aux créneaux horaires               |
 //|                                                                  |
@@ -28,7 +28,7 @@ string   g_aid          = "";          // identifiant : login_serveur normalisé
 bool     g_archiOn      = false;       // false dans le Strategy Tester
 int      g_state        = ST_ACTIF;    // état persisté
 int      g_cycle        = 0;           // compteur de cycles (persisté)
-bool     g_phase500     = false;       // phase CLÔTURE 500 (mémoire seulement)
+bool     g_phase500     = false;       // phase CLÔTURE au seuil d'arrêt (mémoire seulement)
 bool     g_tickFb       = false;       // [ARCHI] 8.1.1 : aucun tick reçu, sorties gérées par le timer
 bool     g_maint        = false;       // verrou MAINTENANCE (mémoire seulement)
 bool     g_capSent      = false;       // CAPITAL_INSUFFISANT déjà émis
@@ -76,6 +76,13 @@ string StateName(int s)
    if(s == ST_ARRET) return "ARRET_500";
    if(s == ST_PAUSE) return "PAUSE";
    return "ACTIF";
+}
+
+// [ARCHI] 9.0.2 : état lisible dans les messages, avec le seuil réglé (StateName reste le code échangé avec le bot)
+string StateLabel(int s)
+{
+   if(s == ST_ARRET) return "ARRÊT AU SEUIL " + F0(PDbl(P_SEUIL_ARRET));
+   return StateName(s);
 }
 
 string FileId(const string kind, const string ext) { return kind + "_" + g_aid + ext; }
@@ -411,7 +418,7 @@ void SetState(int ns, bool emit = true, const string why = "")
    g_state = ns;
    StateSave();
    if(emit)
-      EvTyped("ETAT", 1, "🔁 ÉTAT : " + StateName(old) + " → " + StateName(ns) + (why != "" ? "\n" + why : ""),
+      EvTyped("ETAT", 1, "🔁 ÉTAT : " + StateLabel(old) + " → " + StateLabel(ns) + (why != "" ? "\n" + why : ""),
               "{\"ancien\":\"" + StateName(old) + "\",\"nouveau\":\"" + StateName(ns) + "\",\"cycle\":" + IntegerToString(g_cycle) + "}");
 }
 
@@ -791,7 +798,7 @@ void Close500Sequence()
               " | flottant EA : " + Sgn(fl0) + " = " + NumS(bal0 + fl0) + " " + Cur(),
               "{\"solde\":" + NumS(bal0) + ",\"flottant\":" + NumS(fl0) + ",\"total\":" + NumS(bal0 + fl0) + "}");
    }
-   CloseAllFast("seuil 500 : clôture anticipée");
+   CloseAllFast("seuil d'arrêt " + F0(PDbl(P_SEUIL_ARRET)) + " : clôture anticipée");
    RefreshState();
    if(st_posCount > 0)
    {
@@ -872,7 +879,7 @@ void Seuil500Tick()
       return;
    }
 
-   if(g_state == ST_ACTIF || g_state == ST_PAUSE)          // [ARCHI] 8.1.1 : le seuil 500 est contrôlé aussi en PAUSE
+   if(g_state == ST_ACTIF || g_state == ST_PAUSE)          // [ARCHI] 8.1.1 : le seuil d'arrêt est contrôlé aussi en PAUSE
    {
       if(st_posCount > 0)
       {
@@ -899,7 +906,7 @@ void Seuil500Tick()
          CapitalFlag(true);
          EvTyped("CAPITAL_INSUFFISANT", 2,
                  "⚠️ CAPITAL INSUFFISANT\n━━━━━━━━━━━━━━━━━━\n💰 Solde : " + NumS(bal) + " " + Cur() + " < " + NumS(PDbl(P_SEUIL_REPRISE)) +
-                 " : le robot reste à l'arrêt (ARRET_500).",
+                 " : le robot reste à l'arrêt.",
                  "{\"solde\":" + NumS(bal) + "}");
       }
    }
@@ -1035,7 +1042,7 @@ bool CmdPause(string &msg, const string arg = "")
    ActPause();
    RefreshState();
    int c = CancelPendingFast();                             // plus aucun remplissage de la grille pendant la pause
-   if(!wasPause && g_state != ST_ARRET) SetState(ST_PAUSE, true, until > 0 ? "Pause programmée" : "Commande PAUSE");   // [ARCHI] 8.1.1 : un compte à 500 reste 🏁 (retrait attendu)
+   if(!wasPause && g_state != ST_ARRET) SetState(ST_PAUSE, true, until > 0 ? "Pause programmée" : "Commande PAUSE");   // [ARCHI] 8.1.1 : un compte au seuil d'arrêt reste 🏁 (retrait attendu)
    g_pauseUntil = until;
    if(until > 0) GlobalVariableSet(GVN("pzuntil"), (double)until);
    else GlobalVariableDel(GVN("pzuntil"));
@@ -1050,7 +1057,7 @@ bool CmdReprise(string &msg)
 {
    if(g_state == ST_ARRET)
    {
-      msg = "Compte en ARRET_500 : la reprise est automatique après le retrait (solde entre " + NumS(PDbl(P_SEUIL_REPRISE)) + " et " + NumS(PDbl(P_SEUIL_ARRET)) + ").";
+      msg = "Compte arrêté au seuil d'arrêt : la reprise est automatique après le retrait (solde entre " + NumS(PDbl(P_SEUIL_REPRISE)) + " et " + NumS(PDbl(P_SEUIL_ARRET)) + ").";
       return false;
    }
    g_stoppedManually = false;
@@ -1138,7 +1145,7 @@ bool CmdExecute(string cmd, string &args[], string &msg)
       msg = ActCloseAll();
       g_stoppedManually = true;
       GlobalVariableSet(GVN("stopped"), 1);
-      if(g_state != ST_ARRET) SetState(ST_PAUSE, true, "Commande FERMER_TOUT");   // [ARCHI] 8.1.1 : un compte à 500 reste 🏁
+      if(g_state != ST_ARRET) SetState(ST_PAUSE, true, "Commande FERMER_TOUT");   // [ARCHI] 8.1.1 : un compte au seuil d'arrêt reste 🏁
       return OkFromText(msg);
    }
    if(cmd == "ANNULER_OBJECTIF")
@@ -1402,7 +1409,7 @@ void ArchiInit()
    // un redémarrage pendant une phase de clôture n'est pas persisté : la condition est simplement réévaluée au premier tick
    if(g_state == ST_PAUSE) { g_stoppedManually = true; GlobalVariableSet(GVN("stopped"), 1); g_enabled = false; }
    string cur = AccountInfoString(ACCOUNT_CURRENCY);
-   EvTyped("DEMARRAGE_EA", 1, "🤖 ScalpX " + SX_VERSION + " démarré sur " + _Symbol + " (" + g_aid + ")\nÉtat " + StateName(g_state) + " · cycle " + IntegerToString(g_cycle) +
+   EvTyped("DEMARRAGE_EA", 1, "🤖 ScalpX " + SX_VERSION + " démarré sur " + _Symbol + " (" + g_aid + ")\nÉtat " + StateLabel(g_state) + " · cycle " + IntegerToString(g_cycle) +
            " · devise " + cur,
            "{\"version\":\"" + SX_VERSION + "\",\"etat\":\"" + StateName(g_state) + "\",\"cycle\":" + IntegerToString(g_cycle) + ",\"devise\":\"" + JsonEsc(cur) + "\"}");
    StatutWrite();
@@ -1420,7 +1427,7 @@ void ArchiDeinit(const int reason)
 }
 
 // [ARCHI] début 8.1.1 : filet de sécurité. Le 24/11, après une relance du terminal, l'EA ne recevait plus aucun tick
-// (OnTick jamais appelé, timer et commandes normaux) : 8 positions sans TP, objectif et seuil 500 jamais contrôlés.
+// (OnTick jamais appelé, timer et commandes normaux) : 8 positions sans TP, objectif et seuil d'arrêt jamais contrôlés.
 // Sans tick depuis 10 s (marché ouvert), la gestion des SORTIES est faite ici, une fois par seconde (aucune nouvelle entrée).
 void TickFallback()
 {
@@ -1433,7 +1440,7 @@ void TickFallback()
    if(!f_marketOpen || g_closing || g_maint) return;
    RefreshState();
    if(st_posCount + st_pendCount == 0 && !g_goalActive) return;   // rien à gérer
-   if(!g_tickFb) { g_tickFb = true; Log("Aucun tick depuis 10 s : TP, objectif et seuil 500 gérés par le timer"); }
+   if(!g_tickFb) { g_tickFb = true; Log("Aucun tick depuis 10 s : TP, objectif et seuil d'arrêt gérés par le timer"); }
    static ulong lastHeal = 0;                    // 8.2.0 : réabonnement au flux de prix (symbole + graphique rafraîchi), toutes les 60 s
    if(now - lastHeal > 60000)
    {
@@ -1480,7 +1487,7 @@ void TickFallback()
 }
 // [ARCHI] fin
 
-// [ARCHI] début 8.3.4 : résultat du jour faussé par un retrait fait pendant que le terminal était arrêté (garé à 500, Bot 4.15) :
+// [ARCHI] début 8.3.4 : résultat du jour faussé par un retrait fait pendant que le terminal était arrêté (garé au seuil d'arrêt, Bot 4.15) :
 // l'EA ne voit pas passer le dépôt / retrait (aucun événement), la base du jour n'est pas ajustée et le retrait compte comme une
 // perte (25/11 : « jour -588 € » après une nuit gagnante). Une fois, ~60 s après le démarrage (historique synchronisé), le
 // résultat du jour est recalculé depuis l'historique du courtier : base = solde - gains/pertes des trades du jour. L'écart vient
@@ -1556,7 +1563,7 @@ void ArchiTimer()
       SlotEntryTick();                   // [ARCHI] 6.6.0 : fenêtre d'entrée après le créneau
       CutTick();                         // [ARCHI] 7.0.0 : coupure de l'objectif
       RepriseRetraitTimer();             // [ARCHI] 7.8.5 : reprise après retrait détectée aussi sans tick (marché fermé le week-end)
-      TickFallback();                    // [ARCHI] 8.1.1 : plus de tick reçu → TP, objectif et seuil 500 gérés par le timer
+      TickFallback();                    // [ARCHI] 8.1.1 : plus de tick reçu → TP, objectif et seuil d'arrêt gérés par le timer
       DayCashResync();                   // [ARCHI] 8.3.4 : retrait / dépôt fait terminal arrêté → pas compté comme perte du jour
       // [ARCHI] 8.2.0 : Market Watch NON réduit (TrimMarketWatchTick plus appelé). 23/11 23:39 et 24/11 ~12:08 : les prix ont
       // cessé d'arriver juste après « 1 symbole masqué » (60 s après le démarrage), plus jamais d'OnTick ensuite.

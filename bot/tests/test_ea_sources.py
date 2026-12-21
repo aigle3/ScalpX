@@ -99,3 +99,25 @@ def test_retrait_terminal_arrete_recale_le_resultat_du_jour():
     assert "missed * cash < 0" in f and "MathAbs(missed) > MathAbs(cash) + 0.01" in f     # garde-fou
     timer = a[a.index("void ArchiTimer()"):]
     assert "DayCashResync();" in timer
+
+
+def test_aucun_500_ecrit_dans_un_texte():
+    """Bot 4.28.3 / EA 9.0.2 : aucun texte du bot ou de l'EA ne contient « 500 » en dur (le seuil vient du réglage)."""
+    import ast, re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    pat = re.compile(r"(?<![\w.])500(?![\w])")
+    bad = []
+    for f in (root / "bot").rglob("*.py"):
+        if "tests" in f.parts:
+            continue
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and pat.search(n.value) and "« 500 »" not in n.value:
+                bad.append((f.name, n.lineno, n.value[:80]))
+    for f in (root / "ea/MQL5/Experts").glob("*.mq*"):
+        for i, line in enumerate(f.read_text(encoding="utf-8-sig").splitlines(), 1):
+            code = re.sub(r"//.*", "", line)
+            bad += [(f.name, i, s) for s in re.findall(r'"((?:[^"\\]|\\.)*)"', code) if pat.search(s)]
+    # autorisés : code de résultat du labo, défaut du paramètre (identique à l'input de l'EA), borne d'un pourcentage
+    ok = {("labo.py", "500"), ("params.py", "500"), ("SX_Labo.mqh", "500"), ("SX_Goal.mqh", "Pourcentage invalide (0 à 500)")}
+    assert [b for b in bad if (b[0], b[2]) not in ok] == []

@@ -21,7 +21,7 @@ def view(login: int, **st) -> AccountView:
     inst = Instance(id=f"{login}_Demo", login=login, server="Demo", alias=str(login), folder="", created_at=0,
                     ea_version="", desired_state="DEMARRE")
     base = dict(ts=int(time.time()), devise="EUR", objectif_actif=True, ea_demarre=True, etat="ACTIF",
-                trading_autorise=True, filtres=FILTRES, news_filtre=True)
+                trading_autorise=True, filtres=FILTRES, news_filtre=True, seuil_arret=500.0, seuil_reprise=125.0)
     base.update(st)
     return AccountView(inst, Statut(**base), Health("🟢", "OK"), True, False)
 

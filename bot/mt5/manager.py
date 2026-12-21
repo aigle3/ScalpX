@@ -83,7 +83,7 @@ class InstanceManager:
         return not self.is_running(inst)
 
     async def wait_close500(self, inst: Instance) -> bool:
-        """Attend la fin d'une clôture à 500 (délai max configuré). True si terminée/absente."""
+        """Attend la fin d'une clôture au seuil d'arrêt (délai max configuré). True si terminée/absente."""
         end = time.monotonic() + self.cfg.timing.close500_wait_max_s
         while time.monotonic() < end:
             st = self.status.read(inst.id)
@@ -93,8 +93,8 @@ class InstanceManager:
         return False
 
     async def stop(self, inst: Instance, force: bool = False, set_desired: str | None = ARRETE) -> str:
-        """Arrêt propre : (attente fin clôture 500) → FERMER_TERMINAL → attente 30 s → kill.
-        Renvoie 'propre', 'kill', 'deja_arrete' ou 'attente_cloture' (clôture 500 non terminée, rien d'arrêté)."""
+        """Arrêt propre : (attente fin clôture au seuil d'arrêt) → FERMER_TERMINAL → attente 30 s → kill.
+        Renvoie 'propre', 'kill', 'deja_arrete' ou 'attente_cloture' (clôture au seuil d'arrêt non terminée, rien d'arrêté)."""
         if set_desired:
             self.db.set_desired(inst.id, set_desired)         # d'abord : le watchdog ne doit pas relancer
         if not self.is_running(inst):

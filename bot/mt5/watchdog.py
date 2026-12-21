@@ -55,7 +55,7 @@ class Watchdog:
         self._muet_limit: set[str] = set()               # comptes dont la limite de relances a déjà été signalée (cas « muet »)
         self._np_grace: dict[str, float] = {}            # Bot 4.14.0 : relancé pour « sans prix » : pas de nouveau jugement avant
         self._np_flag: dict[str, str] = {}               # « RELANCE » (attend le retour des prix) ou « LIMITE » (signalée)
-        self._flat_since: dict[str, float] = {}           # Bot 4.15.0 : compte à 500 sans rien d'ouvert depuis…
+        self._flat_since: dict[str, float] = {}           # Bot 4.15.0 : compte au seuil d'arrêt sans rien d'ouvert depuis…
         self._probe: dict[str, float] = {}                # compte garé relancé pour vérifier le retrait : heure de relance
         self._live_since: dict[tuple, float] = {}        # Bot 4.14.1 : (symbole, serveur) → depuis quand ce flux reçoit des prix
 
@@ -165,9 +165,9 @@ class Watchdog:
             await asyncio.sleep(self.cfg.timing.launch_stagger_s)
         return launched
 
-    # ---- Bot 4.15.0 : terminal « garé » à 500 (CPU libéré), relancé après le retrait -------------------------------------
+    # ---- Bot 4.15.0 : terminal « garé » au seuil d'arrêt (CPU libéré), relancé après le retrait -------------------------------------
     # Bot 4.17.0 : aussi garé quand le capital est insuffisant (solde < seuil de reprise, rien d'ouvert) : 🟧, relancé
-    # toutes les park_probe_s pour voir si un dépôt a été fait. meta park = "1" (500) ou "low" (capital insuffisant).
+    # toutes les park_probe_s pour voir si un dépôt a été fait. meta park = "1" (seuil d'arrêt) ou "low" (capital insuffisant).
     def park_kind(self, iid: str) -> str:
         v = self.db.meta_get("park:" + iid) or ""
         return v if v in ("1", "low") else ""
@@ -202,10 +202,10 @@ class Watchdog:
         return True
 
     async def park_tick(self, now: float | None = None) -> None:
-        """500 atteint, positions et ordres fermés, solde ≥ seuil, stable depuis park_delay_s → arrêt propre du terminal (🅿️).
+        """seuil d'arrêt atteint, positions et ordres fermés, solde ≥ seuil, stable depuis park_delay_s → arrêt propre du terminal (🅿️).
         Capital insuffisant (solde < seuil de reprise, rien d'ouvert, stable) → arrêt propre aussi (🟧, Bot 4.17.0).
         Garé : relancé toutes les park_probe_s (ou sur bouton) ; l'EA reprend seul si le solde est entre le seuil de reprise
-        (inclus) et 500 → le compte reste lancé (confirmé). Toujours à 500 / toujours sous le minimum → regaré sans message."""
+        (inclus) et le seuil d'arrêt → le compte reste lancé (confirmé). Toujours au seuil d'arrêt / toujours sous le minimum → regaré sans message."""
         t = self.cfg.timing
         now = now if now is not None else time.time()
         on500 = bool(getattr(t, "park_at_500", False))
@@ -250,8 +250,8 @@ class Watchdog:
                 continue
             flat = st.positions == 0 and st.ordres == 0 and not st.phase_cloture500
             rep = float(getattr(st, "seuil_reprise", 0) or 0)
-            # ---- 500 atteint → 🅿️
-            if on500 and st.etat == "ARRET_500" and flat and st.seuil500_actif and st.solde + 0.005 >= st.seuil_arret:
+            # ---- seuil d'arrêt atteint → 🅿️
+            if on500 and st.etat == "ARRET_500" and flat and st.seuil500_actif and st.seuil_arret > 0 and st.solde + 0.005 >= st.seuil_arret:
                 since = self._flat_since.setdefault(inst.id, now)
                 if now - since < (30 if probe is not None else t.park_delay_s):
                     continue
@@ -299,7 +299,7 @@ class Watchdog:
         try:
             await self.park_tick(now)                    # Bot 4.15.0
         except Exception:
-            log.exception("terminaux garés à 500")
+            log.exception("terminaux garés au seuil d'arrêt")
         insts = self.db.list(states=(DEMARRE,))
         sts = {i.id: self.status.read(i.id) for i in insts}
         ages = {k: self._tick_age(s, now) for k, s in sts.items()}              # flux de prix des comptes (référence)

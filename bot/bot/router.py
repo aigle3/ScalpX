@@ -246,7 +246,7 @@ class Router:
             r = await self._bm_cb(sub, p)
             if r is not None:
                 return r
-        elif sub == "wdrchk":                               # Bot 4.15.0 : terminaux garés à 500 relancés pour vérifier le retrait
+        elif sub == "wdrchk":                               # Bot 4.15.0 : terminaux garés au seuil d'arrêt relancés pour vérifier le retrait
             n = 0
             for i in self.ctx.db.list():
                 if self.ctx.db.meta_get("park:" + i.id) in ("1", "low") and not self.ctx.mgr.is_running(i):
@@ -861,7 +861,8 @@ class Router:
         if st_ref is None:
             st_ref = next((v.st for v in self.ctx.views() if v.st), None)
         currency = (st_ref.devise if st_ref and st_ref.devise else "") or self.ctx.cfg.alerts.expected_currency or "EUR"
-        deposit = float(st_ref.seuil_reprise) if st_ref and st_ref.seuil_reprise else 125.0
+        deposit = float(st_ref.seuil_reprise) if st_ref and st_ref.seuil_reprise else (pu.num_of(params.get("seuil_reprise", ""))
+                                                                                            or float(pu.cat.DEFAULTS["seuil_reprise"]))
         leverage = int(st_ref.levier) if st_ref and st_ref.levier else self.ctx.cfg.backtest.leverage
         comm = slip = 0.0
         for i in ([ref] if ref is not None else []) + insts:
@@ -2455,7 +2456,7 @@ class Router:
                 await self.weekend_enter(now)
             elif on and not want:
                 await self.weekend_exit()
-            elif on:                                        # terminal resté ouvert (clôture à 500 en cours) : nouvel essai
+            elif on:                                        # terminal resté ouvert (clôture au seuil d'arrêt en cours) : nouvel essai
                 left = [i for i in db.list() if i.id in wk.ids(db) and i.desired_state != DEMARRE and self.ctx.mgr.is_running(i)]
                 if left:
                     await self._terminals(left, "stop", "🌙 Mode week-end : fermeture")
@@ -2520,8 +2521,8 @@ class Router:
         days, lbl = PERIODS.get(period, PERIODS["7"])
         rows = self.ctx.db.balances(inst.id, int(time.time()) - days * 86400)
         v = self.ctx.view_of(inst.id)
-        s_a = v.st.seuil_arret if v and v.st else 500.0
-        s_r = v.st.seuil_reprise if v and v.st else 125.0
+        s_a = v.st.seuil_arret if v and v.st else 0.0
+        s_r = v.st.seuil_reprise if v and v.st else 0.0
         png = await asyncio.to_thread(balance_chart, rows, f"{inst.label} — solde / equity ({lbl})", s_a, s_r)
         if png is None:
             await self.sender.send(self.chat_id, "📈 Pas encore assez de points d'historique.", [[("✖ Fermer", "d:close")]], True)

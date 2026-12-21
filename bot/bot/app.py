@@ -556,7 +556,7 @@ async def j_report(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def j_withdraw_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Chaque jour : rappel des comptes à 500 qui attendent toujours un retrait (rien s'il n'y en a pas)."""
+    """Chaque jour : rappel des comptes au seuil d'arrêt qui attendent toujours un retrait (rien s'il n'y en a pas)."""
     import time
     s = svc(context)
     txt = render.withdraw_reminder(s.ctx.views(), s.dash.withdraw_since(), time.time())
