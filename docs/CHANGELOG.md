@@ -6,6 +6,7 @@ Les numéros de ligne sont ceux des fichiers v5.
 ## Versions
 | Version | Date | Changement |
 |---|---|---|
+| Bot 4.29.2 | 2026-12-23 | **📄 Rapport PDF : deux chiffres mieux expliqués.** « Drawdown max » devient « Plus forte baisse » (depuis un sommet), avec les dates du sommet et du creux ; la ligne TOTAL du tableau des comptes n'affiche plus de DD, qui passait pour une somme. « Argent placé sur les comptes » devient « Argent net engagé, au plus » (dépôts − retraits). Calculs inchangés. |
 | Bot 4.29.1 | 2026-12-22 | **Annulation de la 4.29.0.** L'import des relevés du courtier est retiré : le bot redevient identique à la 4.28.3. |
 | Bot 4.29.0 | 2026-12-22 | Import des relevés du courtier (annulé en 4.29.1). |
 | Bot 4.28.3 | 2026-12-21 | **Seuils jamais supposés.** Contrôle de tout le projet : le bot n'utilise plus 500 / 125 comme valeurs de secours quand un compte n'a pas encore donné ses seuils (graphique, fiche, retraits, garage, backtest) ; le code interne « ARRET_500 » n'est plus affiché (« ARRÊT À 1500 »). Un test bloque tout nouveau 500 écrit dans un texte. |

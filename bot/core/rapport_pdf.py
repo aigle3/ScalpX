@@ -157,16 +157,19 @@ def calculer(data):
     entrees = sorted((t, v) for t, v in flux if v > 0)
     pic = None
     pic_cap = depuis = 0.0
+    pic_t = data["debut"]
+    k["dd_du"] = k["dd_au"] = None                            # sommet et creux de la plus forte baisse
     k["dd_courbe"], k["dd_eur"], k["dd_pct"], j = [], 0.0, 0.0, 0
     for (t, _, e), p in zip(c, perf_eq):
         while j < len(entrees) and entrees[j][0] <= t:
             depuis += entrees[j][1]
             j += 1
         if pic is None or p >= pic:
-            pic, pic_cap, depuis = p, e, 0.0
+            pic, pic_cap, depuis, pic_t = p, e, 0.0, t
         k["dd_courbe"].append(p - pic)
         if p - pic < k["dd_eur"]:
             k["dd_eur"] = p - pic
+            k["dd_du"], k["dd_au"] = pic_t, t
             base = pic_cap + depuis
             k["dd_pct"] = max(-100.0, 100 * (p - pic) / base) if base > 0 else -100.0
 
@@ -572,12 +575,25 @@ def lignes_comptes(data):
     return rows
 
 
+def dd_dates(k):
+    """« du 27/11 au 01/12 » (ou « le 01/12 ») : du sommet au creux de la plus forte baisse."""
+    if k["dd_du"] is None:
+        return "aucune baisse"
+    a, b = f"{k['dd_du']:%d/%m}", f"{k['dd_au']:%d/%m}"
+    return f"le {b}" if a == b else f"du {a} au {b}"
+
+
+def depuis_debut(k):
+    """Le rapport part (presque) de zéro : le capital au-delà de l'argent net engagé vient alors des gains."""
+    return k["cap_debut"] <= 0.1 * k["net_max"]
+
+
 def ligne_total(k, data):
     lat = k["latent"]
     return (["", f"TOTAL · {k['nb_comptes']}", "", eur0(k["cap_debut"]), eur0(k["entrees"]), eur0(k["sorties"]),
              eur0(k["cap_fin"]), eur0(lat, True), eur0(k["resultat"], True), str(k["cycles"]),
              f"{k['obj_ok']}/{k['obj_ok'] + k['obj_rates'] + k['obj_perdus']}", str(k["vid_nb"]) if k["vid_nb"] else "—",
-             eur0(k["dd_eur"])], [None] * 13)
+             "—"], [None] * 13)                                # la baisse de l'ensemble n'est pas la somme des comptes
 
 
 def lignes_mouvements(data):
@@ -665,8 +681,8 @@ def rapport(data, k, flux):
             txt(c, m + 14, y0 + 86, f"Depuis le début : {eur(k['gain_total'], True)}", 7.8, "FB", couleur(k["gain_total"]))
             txt(c, m + 14, y0 + 75, f"pour {eur(k['poche']['net'])} sortis de ta poche{mult}", 7, "F", TH["fg"])
         elif k["rendement"] is not None:
-            txt(c, m + 14, y0 + 86, f"{pct(k['rendement'])} de l'argent placé sur les comptes", 7.8, "F", TH["fg_fort"])
-            txt(c, m + 14, y0 + 75, f"au maximum ({eur0(k['net_max'])} le {k['net_max_date']:%d/%m})", 7, "F", TH["fg"])
+            txt(c, m + 14, y0 + 86, f"{pct(k['rendement'])} de l'argent net engagé", 7.8, "F", TH["fg_fort"])
+            txt(c, m + 14, y0 + 75, f"au plus haut ({eur0(k['net_max'])} le {k['net_max_date']:%d/%m})", 7, "F", TH["fg"])
         txt(c, m + 14, y0 + 48, f"Activité sur {k['nb_jours']} jour" + ("s" if k["nb_jours"] > 1 else ""), 7.4, "FB", TH["fg_fort"])
         if data.get("debut_demande"):
             txt(c, m + 14, y0 + 37, f"(demandé depuis le {data['debut_demande']:%d/%m/%Y},", 6.5, "F", TH["fg"])
@@ -683,14 +699,14 @@ def rapport(data, k, flux):
         t1 = (("Capital total", eur(k["total"]), TH["fg_fort"], f"comptes {eur0(k['cap_fin'])} + wallet {eur0(pk['wallet'])}")
               if pk else ("Capital actuel (solde)", eur(k["cap_fin"]), TH["fg_fort"], f"équité {eur(k['eq_fin'])}"))
         t4 = (("Mis de ta poche", eur(pk["depots"]), TH["c1"], f"retiré vers ta banque {eur0(pk['retraits'])}")
-              if pk else ("Argent placé max (comptes)", eur(k["net_max"]), TH["c1"], f"le {dfr(k['net_max_date'])}"))
+              if pk else ("Argent net engagé, au plus", eur(k["net_max"]), TH["c1"], f"le {dfr(k['net_max_date'])}"))
         tiles = [t1,
                  ("Perte / gain latent", eur(k["latent"], True), couleur(k["latent"]), "positions ouvertes"),
                  ("Reste à récupérer" if reste > 0 else "Déjà récupéré en plus", eur(abs(reste)),
                   TH["warn"] if reste > 0 else TH["pos"],
                   "ta poche − ta banque" if pk else "placé sur les comptes : dépôts − retraits"),
                  t4,
-                 ("Drawdown max", eur(k["dd_eur"]), TH["neg"], f"{pct(k['dd_pct'], False)} du capital au sommet"),
+                 ("Plus forte baisse", eur(k["dd_eur"]), TH["neg"], f"{pct(k['dd_pct'], False)} · {dd_dates(k)}"),
                  ("Objectifs atteints", taux(k["obj_taux"]), couleur(-1 if k["obj_perdus"] else 1),
                   f"{k['obj_rates']} ratés · {k['obj_perdus']} perdus (compte vidé)"),
                  ("Comptes vidés", str(k["vid_nb"]), TH["warn"] if k["vid_nb"] else TH["pos"],
@@ -734,13 +750,17 @@ def rapport(data, k, flux):
         y -= hb + 8
         hd = 115
         hw = (cw - 8) / 2
-        carte(c, m, y - hd, hw, hd, f"Drawdown en {_CUR} (max {eur0(k['dd_eur'])})")
-        c.drawImage(graph_ligne([t for t, _, _ in k["courbe"]], k["dd_courbe"], 3.7, 1.25, k["nb_jours"], TH["neg"]),
-                    m + 6, y - hd + 6, hw - 12, hd - 30, mask="auto")
-        carte(c, m + hw + 8, y - hd, hw, hd, f"Argent placé sur les comptes (max {eur0(k['net_max'])})")
+        carte(c, m, y - hd, hw, hd, f"Plus forte baisse depuis un sommet : {eur(k['dd_eur'])}")
+        txt(c, m + 12, y - 27, f"{dd_dates(k)[0].upper() + dd_dates(k)[1:]}, tous comptes ensemble, positions ouvertes comprises",
+            5.6, "F", TH["fg"])
+        c.drawImage(graph_ligne([t for t, _, _ in k["courbe"]], k["dd_courbe"], 3.7, 1.14, k["nb_jours"], TH["neg"]),
+                    m + 6, y - hd + 6, hw - 12, hd - 38, mask="auto")
+        carte(c, m + hw + 8, y - hd, hw, hd, f"Argent net engagé : au plus {eur(k['net_max'])}")
+        txt(c, m + hw + 20, y - 27, "Dépôts − retraits, hors transferts" + (
+            " ; le reste vient des gains réinvestis" if depuis_debut(k) else ", à partir du capital du début"), 5.6, "F", TH["fg"])
         np_ = k["net_pts"]
-        c.drawImage(graph_ligne([t for t, _ in np_], [v for _, v in np_], 3.7, 1.25, k["nb_jours"], TH["c1"], step=True,
-                                hline=(k["net_max"], "max")), m + hw + 14, y - hd + 6, hw - 12, hd - 30, mask="auto")
+        c.drawImage(graph_ligne([t for t, _ in np_], [v for _, v in np_], 3.7, 1.14, k["nb_jours"], TH["c1"], step=True,
+                                hline=(k["net_max"], "max")), m + hw + 14, y - hd + 6, hw - 12, hd - 38, mask="auto")
         y -= hd + 8
         ho = 185
         carte(c, m, y - ho, hw, ho, "Résultat par mois")
@@ -909,7 +929,7 @@ def rapport(data, k, flux):
                 table(c, m + 10, y, cols, [ligne_total(k, data)], size=6.8, rh=15, zebra=False, header=False)
             legende_statuts(c, m + 10, H - 62 - hh + 18)
             txt(c, m + 10, H - 62 - hh + 7, "Entrées : apports, rechargements, corrections, transferts reçus · Sorties : "
-                "retraits, transferts envoyés · DD : drawdown max en " + _CUR, 5.8, "F", TH["fg"])
+                "retraits, transferts envoyés · DD : plus forte baisse du compte en " + _CUR + " (ne s'additionne pas)", 5.8, "F", TH["fg"])
             yb = H - 62 - hh - 10
             if last and yb > 200:
                 carte(c, m, 40, cw, yb - 40, "Résultat par compte")

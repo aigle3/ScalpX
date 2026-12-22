@@ -128,6 +128,20 @@ def test_indicateurs(tmp_path):
     assert k["pire_pct"] is not None and k["pire_pct"] < 0
 
 
+def test_libelles_baisse_et_argent_engage(tmp_path):
+    """4.29.2 : dates de la plus forte baisse, pas de DD dans la ligne TOTAL (ce n'est pas la somme des comptes)."""
+    from core import rapport_pdf as rp
+    _, data = _data(tmp_path)
+    k = rp.calculer(data)
+    assert k["dd_du"] < k["dd_au"] and rp.dd_dates(k).startswith(("du ", "le "))
+    assert rp.ligne_total(k, data)[0][-1] == "—"
+    assert not rp.depuis_debut(k)                                           # la période commence avec du capital déjà là
+    assert rp.depuis_debut(dict(cap_debut=1.0, net_max=30.0))
+    assert rp.dd_dates(dict(dd_du=None)) == "aucune baisse"
+    j = datetime(2026, 12, 1, 10)
+    assert rp.dd_dates(dict(dd_du=j, dd_au=j)) == "le 01/12"
+
+
 def test_drawdown_borne():
     """Rechargements après pertes : la baisse dépasse le capital au sommet, le % reste ≥ −100."""
     serie = [(0, 100.0), (1, 0.0), (2, 100.0), (3, 0.0)]
