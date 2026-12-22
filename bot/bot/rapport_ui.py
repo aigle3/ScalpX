@@ -152,6 +152,49 @@ async def _envoyer(router, since: int) -> None:
 
 
 
+# ------------------------------------------------------------------ 📑 relevé du courtier (Bot 4.29.0)
+async def releve_recu(router, document) -> None:
+    """Fichier « ScalpX_releve… » envoyé au bot : complète l'historique une fois pour toutes (core/releve.py)."""
+    from core import releve
+    fermer = [[("✖ Fermer", "pdf:close")]]
+    if getattr(router, "_releve_busy", False):
+        await router.sender.send(router.chat_id, "⏳ Un relevé est déjà en cours d'import.", None, True)
+        return
+    router._releve_busy = True
+    try:
+        if (document.file_size or 0) > 20 * 2**20:
+            raise ValueError("fichier trop gros (20 Mo au plus)")
+        blob = bytes(await (await document.get_file()).download_as_bytearray())
+        d = await asyncio.to_thread(releve.lire, blob)
+        if d is None:
+            raise ValueError("ce n'est pas un relevé ScalpX")
+        await router.sender.send(router.chat_id, "⏳ Relevé du courtier reçu : l'historique du bot est complété…", None, True)
+        r = await asyncio.to_thread(releve.importer, router.ctx.db, d, router.ctx.cfg.paths.data)
+    except Exception as exc:
+        log.exception("import du relevé")
+        await router.sender.send(router.chat_id, f"❌ Relevé non importé : {_esc(exc)}", fermer, True)
+        return
+    finally:
+        router._releve_busy = False
+    await router.sender.send(router.chat_id, releve_texte(router, r),
+                             [[("📄 Rapport PDF depuis le début", "pdf:all")]] + fermer, True)
+
+
+def releve_texte(router, r: dict) -> str:
+    tz = _tz(router)
+    if not r["comptes"]:
+        return "⚠️ Aucun compte du relevé n'est connu du bot : aucun historique de compte ajouté."
+    d0, d1 = (datetime.fromtimestamp(r[k], tz) for k in ("premier", "fin"))
+    t = (f"✅ <b>Historique complété</b> avec le relevé du courtier, du {d0:%d/%m/%Y} au {d1:%d/%m/%Y}.\n"
+         f"• {r['comptes']} compte(s) · {r['mouvements']} dépôts, retraits et corrections (à la place des {r['remplaces']} "
+         f"notés par le bot)\n• {r['ajoutes']} soldes ajoutés · {r['corriges']} soldes corrigés\n"
+         f"• {r['poche']} mouvement(s) de ta poche ajouté(s) (ceux déjà saisis sont gardés)\n\n"
+         "C'est fait une fois pour toutes : les prochains rapports s'en servent, et le wallet est calculé tout seul.")
+    if r["inconnus"]:
+        t += "\n\n⚠️ Comptes du relevé inconnus du bot, ignorés : " + ", ".join(r["inconnus"])
+    return t
+
+
 # ------------------------------------------------------------------ 👛 ta poche et le wallet du courtier (Bot 4.25.0)
 def _esc(s: str) -> str:
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -175,6 +218,8 @@ def poche_texte(router) -> str:
     lignes += ["", f"Mis de ta poche : <b>{b['depots']:.2f}</b> · retiré vers ta banque : <b>{b['retraits']:.2f}</b>",
                "Wallet : " + (f"<b>{b['wallet']:.2f}</b> (au {datetime.fromtimestamp(b['wallet_ts'], tz):%d/%m %H:%M})"
                               if b["wallet_ts"] else "non renseigné")]
+    if b["wallet_ts"]:
+        lignes.append("<i>Le rapport part de ce solde et y ajoute tout seul les retraits et dépôts faits depuis.</i>")
     cent = d.get("cent")
     devise = next((v.st.devise for v in router.ctx.views() if v.st and v.st.devise), "")
     auto = poche.est_cent({"cent": None}, devise)
@@ -207,7 +252,8 @@ async def poche_cb(router, sub: str) -> str:
         return ""
     router.awaiting_pdf = {"pdep": "dep", "pret": "ret", "pwal": "wal"}[sub]
     if sub == "pwal":
-        ask = "👛 Envoie le <b>solde actuel du wallet</b> du courtier, ex. <code>41.70</code>."
+        ask = ("👛 Envoie le <b>solde actuel du wallet</b> du courtier, ex. <code>41.70</code>.\n"
+               "(Après un dépôt ou un retrait, attends que le bot l'ait annoncé.)")
     else:
         quoi = "dépôts faits depuis ta poche (carte, virement)" if sub == "pdep" else "retraits arrivés sur ta banque"
         ask = (f"Envoie les <b>{quoi}</b>, une ligne par mouvement : date, heure (facultative) et montant.\n"

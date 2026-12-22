@@ -35,7 +35,7 @@ except ImportError:                        # pragma: no cover
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 SYMBOLES = {"EUR": "€", "USD": "$", "GBP": "£", "CHF": "CHF", "JPY": "¥"}
 NATURE = {"initial": "Solde déjà présent au début du suivi", "apport": "Compte ouvert (dépôt initial)", "depot": "Rechargement", "recharge_vide": "Rechargement après compte vidé",
-          "correction": "Correction solde négatif (courtier)", "retrait": "Retrait", "sortie": "Compte supprimé",
+          "correction": "Correction solde négatif (courtier)", "remise": "Remise du courtier", "retrait": "Retrait", "sortie": "Compte supprimé",
           "transfert_out": "Transfert interne →", "transfert_in": "Transfert interne ←"}
 PARAMS_MAX = 20                            # lignes d'historique des réglages affichées
 SEMAINES_DES = 120                         # au-delà de 120 jours, barres par semaine
@@ -533,7 +533,8 @@ def passage(c, x, y, w, k, data, lh=12.2):
                          ("apport", "+ Comptes ouverts ensuite (dépôt initial)", TH["gold"]),
                          ("depot", "+ Rechargements volontaires", TH["pos"]),
                          ("recharge_vide", "+ Rechargements après compte vidé", TH["warn"]),
-                         ("correction", "+ Corrections solde négatif (courtier)", TH["warn"])):
+                         ("correction", "+ Corrections solde négatif (courtier)", TH["warn"]),
+                         ("remise", "+ Remises du courtier", TH["pos"])):
         if s[typ] or typ == "depot":                          # lignes vides masquées (la carte reste lisible)
             rows.append((lb, eur(s[typ], True), col))
     rows.append(("− Retraits" + (" et comptes supprimés" if s["sortie"] else ""), eur(-(s["retrait"] + s["sortie"])), TH["neg"]))
@@ -541,6 +542,8 @@ def passage(c, x, y, w, k, data, lh=12.2):
     if s["transfert_out"]:
         rows.append((f"± Transferts internes ({eur0(s['transfert_out'])} déplacés)", eur(ecart, True), TH["c1"]))
     rows.append(("+ Résultat de trading", eur(k["resultat"], True), couleur(k["resultat"])))
+    if len(rows) > 9:                                         # toutes les lignes tiennent dans la carte
+        lh = lh * 9 / len(rows)
     for lb, v, col in rows:
         txt(c, x, y, lb, 7.4, "F", TH["fg"])
         txt(c, x + w, y, v, 7.4, "FB", col, "r")
@@ -810,7 +813,8 @@ def rapport(data, k, flux):
             carte(c, gx, y - hr, hw2, hr, "D'où vient le gain réel")
             gl = [(f"Trading suivi par ScalpX (depuis le {ds})", pk["trading_suivi"], couleur(pk["trading_suivi"])),
                   (f"Trading avant le suivi (≈ soldes du {ds} − ta poche)", pk["avant_suivi"], couleur(pk["avant_suivi"])),
-                  ("Corrections de solde négatif (courtier)", pk["corrections"], TH["warn"]),
+                  ("Corrections de solde négatif" + (" et remises" if pk.get("remises") else "") + " (courtier)",
+                   pk["corrections"] + pk.get("remises", 0), TH["warn"]),
                   ("Autres entrées / sorties du wallet", pk["autres"], TH["warn"])]
             for i, (lb, v, col) in enumerate(gl):
                 txt(c, gx + 12, y - 34 - i * 14, lb, 6.6, "F", TH["fg"])

@@ -241,6 +241,29 @@ class Database:
         r = self._all("SELECT balance FROM balances WHERE iid=? AND ts<? ORDER BY ts DESC LIMIT 1", (iid, ts))
         return r[0]["balance"] if r else None
 
+    def balances_raw(self, iid: str, since: int, until: int) -> list[tuple[int, int, float, float]]:
+        """Bot 4.29.0 (import d'un relevé) : (rowid, ts, solde, équité) de tous les points de [since, until]."""
+        return [(r["rowid"], int(r["ts"]), float(r["balance"] or 0), float(r["equity"] or 0)) for r in self._all(
+            "SELECT rowid, ts, balance, equity FROM balances WHERE iid=? AND ts>=? AND ts<=? ORDER BY ts", (iid, since, until))]
+
+    def releve_appliquer(self, iid: str, t0: int, fin: int, maj: list, ajout: list, evs: list) -> int:
+        """Bot 4.29.0 : relevé du courtier d'un compte, en une seule transaction (tout ou rien). `maj` : [(solde, équité,
+        rowid)], `ajout` : [(ts, solde)], `evs` : [(ts, texte)] qui remplacent les CASHFLOW de [t0, fin].
+        Renvoie le nombre de mouvements remplacés."""
+        with self._lock:
+            try:
+                self._cx.executemany("UPDATE balances SET balance=?, equity=? WHERE rowid=?", maj)
+                self._cx.executemany("INSERT INTO balances VALUES(?,?,?,?,0,0,'RELEVE')",
+                                     [(iid, ts, b, max(0.0, b)) for ts, b in ajout])
+                n = self._cx.execute("DELETE FROM events WHERE iid=? AND type='CASHFLOW' AND ts>=? AND ts<=?",
+                                     (iid, t0, fin)).rowcount
+                self._cx.executemany("INSERT INTO events VALUES(?,?,'CASHFLOW',1,?)", [(iid, ts, t) for ts, t in evs])
+                self._cx.commit()
+                return n
+            except Exception:
+                self._cx.rollback()
+                raise
+
     def balances_last(self, iid: str, since: int, ts: int) -> sqlite3.Row | None:
         """Bot 4.28.1 : dernier point de solde dans [since, ts[ (None si aucun)."""
         r = self._all("SELECT ts, balance FROM balances WHERE iid=? AND ts>=? AND ts<? ORDER BY ts DESC LIMIT 1",
