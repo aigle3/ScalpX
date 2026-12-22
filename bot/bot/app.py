@@ -239,10 +239,6 @@ async def h_doc(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await s.sender.delete(update.effective_chat.id, m.message_id)
         except Exception:
             log.warning("fichier de comptes : suppression du message impossible")
-    if not bulk and (m.document.file_name or "").lower().startswith("scalpx_releve"):    # Bot 4.29.0 : relevé du courtier
-        from bot import rapport_ui
-        await rapport_ui.releve_recu(s.router, m.document)
-        return
     if not s.router.awaiting_import and not bulk:
         # Bot 4.8.2 : fichier envoyé sans bouton → reconnu tout seul (avant : « ignoré », même juste après un import réussi)
         data = b""
