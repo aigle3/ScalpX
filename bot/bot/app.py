@@ -144,6 +144,7 @@ class Services:
                                  total=lambda: len(ctx.db.list()))
         self.router = Router(ctx, self.sender, self.chat_id, self.dash, self.conf, self.notifier)
         self.dash.waiting = lambda: self.router.awaiting_token                  # Bot 4.8.3
+        self.router.groups_moving = lambda: getattr(self, "_groups_task", None) is not None    # Bot 4.33.0
         self.dash.waiting_any = lambda: self.router.awaiting_any                # Bot 4.8.7
         ctx.watchdog.alert = self.router.alert
         self.monitor = Monitor(cfg, ctx.db, ctx.status, EventReader(cfg.paths.common()), self.notifier.emit)
@@ -536,17 +537,22 @@ async def j_watchdog(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def j_pin(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Bot 4.12.0 : terminaux répartis 1 processeur chacun (à tour de rôle), relancés ou non par le bot."""
+    from mt5 import groups
     from mt5.procs import PsutilProcesses, norm_path, pin_plan, pin_terminals
     s = svc(context)
     cfg, mgr = s.ctx.cfg, s.ctx.mgr
     if not getattr(cfg.mt5, "pin_cpu", False) or not isinstance(mgr.procs, PsutilProcesses):
         return
     running = [i for i in s.ctx.db.list() if mgr.is_running(i)]            # Bot 4.14.5 : terminaux en marche seulement
-    plan = pin_plan(running)
+    main = cfg.wine.options().prefix_path()                                # Bot 4.33.0 : groupes Wine, wineserver compris
+    grp = {i.id: groups.active_group(Path(i.folder), main) for i in running}
+    plan = pin_plan(running, groups=grp)
     # Bot 4.32.0 : attaché seulement une fois l'EA chargé (statut écrit depuis le lancement). Mesuré : attaché en plein
     # démarrage, un terminal passait de 16-19 % à 23-36 % du temps à attendre son processeur.
-    targets = {norm_path(mgr.exe(i)): plan[i.id] for i in running if s.ctx.status.read(i.id) is not None}
-    n = await asyncio.get_running_loop().run_in_executor(None, pin_terminals, mgr.procs, targets)
+    targets = {norm_path(mgr.exe(i)): plan[i.id] for i in running
+               if grp[i.id] or s.ctx.status.read(i.id) is not None}            # groupe : même processeur que wineserver dès le départ
+    servers = {groups.group_prefix(main, g): groups.core_of(g) for g in set(grp.values()) if g}
+    n = await asyncio.get_running_loop().run_in_executor(None, lambda: pin_terminals(mgr.procs, targets, servers=servers))
     if n:
         log.info("affinité processeur : %d fil(s) d'exécution réglé(s)", n)
 
@@ -651,18 +657,18 @@ async def j_prepare(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def j_groups(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Bot 4.10.0 : comptes encore dans le préfixe Wine principal → répartis dans les environnements (un par un),
     en tâche de fond, avec un message de suivi."""
-    from pathlib import Path as _P
     from mt5 import groups
     s = svc(context)
     cfg = s.ctx.cfg
-    if getattr(s, "_groups_task", None) is not None:
+    if getattr(s, "_groups_task", None) is not None or s.router.groups_busy():
         return
     if s.ctx.deploy.running or s.router.building or s.router.installing:
         return
-    on = int(getattr(cfg.wine, "group_size", 0) or 0) > 0
+    on = groups.size(cfg, s.ctx.db) > 0
+    if groups.mode(s.ctx.db) == "essai" and not on:             # Bot 4.33.0 : essai en attente d'un choix : rien ne bouge
+        return
     if on:
-        if not any(groups.group_of(_P(i.folder)) == 0 and s.ctx.mgr.folder_ok(i) and i.desired_state != "EN_CREATION"
-                   for i in s.ctx.db.list()):
+        if not groups.pending(s.ctx):
             return
     else:                                                       # Bot 4.11.0 : groupes désactivés → retour au principal
         insts, pres = groups.leftovers(cfg, s.ctx.db)
@@ -690,7 +696,7 @@ async def j_groups(context: ContextTypes.DEFAULT_TYPE) -> None:
                     await say("🍷 <b>Répartition terminée</b>\n" + render.esc(groups.summary(cfg, s.ctx.db)) + "\n"
                               + "\n".join(render.esc(r) for r in rep))
             else:
-                await say("🍷 <b>Retour à un seul environnement Wine</b> (la répartition n'a pas fait gagner de CPU) : "
+                await say("🍷 <b>Retour à un seul environnement Wine</b> : "
                           "un compte à la fois, chacun redémarre ≈ 1 min…")
                 rep = await groups.regroup(s.ctx, say)
                 await say("🍷 <b>Retour terminé</b> : tous les terminaux sont dans l'environnement principal.\n"

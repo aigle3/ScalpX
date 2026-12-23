@@ -207,3 +207,156 @@ def test_repartition_processeurs_equilibree_et_stable():
     assert pin_plan(list(reversed(insts)), ncpu=4) == plan                         # ordre de la base sans effet
     p11 = pin_plan(insts[:-1], ncpu=4)                                               # 11 terminaux : le cœur 0 en a le moins
     assert Counter(p11.values())[0] == 2 and max(Counter(p11.values()).values()) == 3
+
+
+# ---------------------------------------------------------------- Bot 4.33.0 : groupes attachés à un processeur, essai
+def test_groupe_et_autres_terminaux_sur_les_processeurs():
+    from collections import Counter
+    from types import SimpleNamespace as NS
+    from mt5.procs import pin_plan
+    insts = [NS(id=str(n), login=n) for n in range(24)]
+    plan = pin_plan(insts, ncpu=6, groups={"3": 1, "7": 1, "8": 1, "20": 1})
+    assert {plan[k] for k in ("3", "7", "8", "20")} == {groups.core_of(1, 6)}
+    assert set(Counter(plan.values()).values()) == {4}                             # les 20 autres : 4 par processeur restant
+    assert pin_plan(insts, ncpu=6, groups=dict.fromkeys(("3",), 0)) == pin_plan(insts, ncpu=6)   # aucun groupe : comme avant
+
+
+def test_wineserver_du_groupe_sur_le_processeur_du_groupe(tmp_path):
+    """Un faux wineserver par préfixe : celui du groupe est attaché, celui du principal garde tous les processeurs."""
+    import subprocess
+    import sys
+    import time
+    from mt5.launchdiag import _wineserver
+    from mt5.procs import PsutilProcesses, pin_terminals, server_dir
+    if not hasattr(os, "sched_setaffinity") or len(os.sched_getaffinity(0)) < 2:
+        pytest.skip("un seul processeur")
+    main, g1 = tmp_path / ".wine", tmp_path / ".wine-g1"
+    ps = []
+    code = "import ctypes, time; ctypes.CDLL(None).prctl(15, b'wineserver', 0, 0, 0); time.sleep(30)"
+    try:
+        for pre, how in ((main, "cwd"), (g1, "env")):
+            pre.mkdir()
+            d = tmp_path / server_dir(pre)
+            d.mkdir()
+            env = dict(os.environ, WINEPREFIX=str(pre)) if how == "env" else None
+            ps.append(subprocess.Popen([sys.executable, "-c", code], cwd=d if how == "cwd" else tmp_path, env=env))
+        time.sleep(1)
+        n = os.cpu_count()
+        pin_terminals(PsutilProcesses(), {}, ncpu=n, servers={g1: 1})
+        assert os.sched_getaffinity(ps[1].pid) == {1} and len(os.sched_getaffinity(ps[0].pid)) > 1
+        assert groups.server_pinned(g1, 1) is True and groups.server_pinned(main, 1) is False
+        assert groups.server_pinned(tmp_path, 1) is None
+        assert _wineserver(os.getuid(), main) == ps[0].pid and _wineserver(os.getuid(), g1) == ps[1].pid
+    finally:
+        for p in ps:
+            p.kill()
+
+
+def test_terminal_de_groupe_lance_sur_son_processeur(tmp_path):
+    """Lancement réel (faux « wine ») : dans un groupe, un seul processeur dès le départ ; sinon tous."""
+    import time
+    from mt5.procs import PsutilProcesses
+    from mt5.wine import WineOptions
+    if not hasattr(os, "sched_setaffinity") or len(os.sched_getaffinity(0)) < 2:
+        pytest.skip("un seul processeur")
+    main = _prefix(tmp_path / ".wine", os.environ.get("USER") or os.environ.get("LOGNAME") or "scalpx")
+    groups.ensure_prefix(main, 1)
+    fake = tmp_path / "wine"
+    fake.write_text('#!/bin/sh\ngrep Cpus_allowed_list /proc/self/status > "$(dirname "$1")/cpus"\necho "$WINEPREFIX" > "$(dirname "$1")/pre"\n')
+    fake.chmod(0o755)
+    procs = PsutilProcesses(WineOptions(cmd=str(fake), prefix=main))
+    got = {}
+    for name, g in (("a", 0), ("b", 1)):
+        f = tmp_path / name
+        f.mkdir()
+        groups.set_group(f, g)
+        procs.launch(f / "terminal64.exe")
+        for _ in range(50):
+            if (f / "pre").is_file() and (f / "pre").read_text():
+                break
+            time.sleep(0.1)
+        got[name] = ((f / "cpus").read_text().split()[-1], (f / "pre").read_text().strip())
+    assert got["b"] == (str(groups.core_of(1)), str(tmp_path / ".wine-g1"))
+    assert got["a"][0] != got["b"][0] and got["a"][1] == str(main)
+
+
+def test_disque_trop_plein_aucune_copie(tmp_path, monkeypatch):
+    main = _prefix(tmp_path / ".wine", "u")
+    monkeypatch.setattr(groups, "FREE_GB", 1e9)
+    with pytest.raises(RuntimeError, match="disque"):
+        groups.ensure_prefix(main, 1, "u")
+    assert not (tmp_path / ".wine-g1").exists()
+
+
+def _trial_ctx(tmp_path, broken=()):
+    import time
+    from types import SimpleNamespace as NS
+    from mt5.wine import WineOptions
+    main = _prefix(tmp_path / ".wine", os.environ.get("USER") or os.environ.get("LOGNAME") or "scalpx")
+    insts = []
+    for k in range(6):
+        f = tmp_path / "inst" / f"{k}_S"
+        f.mkdir(parents=True)
+        insts.append(NS(id=f"{k}_S", login=k, folder=str(f), label=f"C{k}", desired_state="DEMARRE"))
+    running, launched, meta, at = {i.id for i in insts}, [], {}, {}
+
+    async def stop(inst, force=False, set_desired=None):
+        running.discard(inst.id)
+        return "propre"
+
+    def launch(inst):
+        g = groups.group_of(Path(inst.folder))
+        running.add(inst.id)
+        launched.append((inst.id, g))
+        at[inst.id] = time.time() - (30 if g else 200)                 # groupe : 30 s, principal : 200 s
+
+    def read(iid):
+        if iid in broken and groups.group_of(tmp_path / "inst" / iid):
+            return None
+        return NS(connecte=True, age_s=lambda: 1, phase_cloture500=False, positions=1 if iid == "0_S" else 0)
+    db = NS(list=lambda include_archived=False: insts, meta_get=lambda k, d="": meta.get(k, d), meta_set=meta.__setitem__)
+    cfg = NS(wine=NS(group_size=0, options=lambda: WineOptions(prefix=main)))
+    mgr = NS(is_running=lambda i: i.id in running, folder_ok=lambda i: True, stop=stop, launch=launch, launched_at=at)
+    return NS(cfg=cfg, db=db, mgr=mgr, status=NS(read=read)), launched, running
+
+
+@pytest.mark.asyncio
+async def test_essai_sur_4_comptes(tmp_path):
+    ctx, launched, running = _trial_ctx(tmp_path)
+
+    async def say(t):
+        pass
+    res = await groups.run_trial(ctx, say, wait_s=0.1)
+    assert set(res["comptes"]) == {"1_S", "2_S", "3_S", "4_S"}                     # le compte avec une position est évité
+    assert [g for _, g in launched] == [0] * 4 + [1] * 8 and len(running) == 6
+    a, b = groups.trial_gain(res)
+    assert round(a) == 200 and round(b) == 30
+    assert groups.mode(ctx.db) == "essai" and groups.size(ctx.cfg, ctx.db) == 0     # les autres comptes ne bougent pas
+    text, kb = groups.screen(ctx)
+    assert res["attache"] is None and "ne pas prendre en compte" in text               # pas de wineserver ici : signalé
+    assert "200 s → 30 s" in text and [r[0][1] for r in kb] == ["d:grp:all", "d:grp:off", "d:close"]
+    ctx.db.meta_set(groups.MODE_KEY, "tous")
+    assert groups.size(ctx.cfg, ctx.db) == 4 and {i.id for i in groups.pending(ctx)} == {"0_S", "5_S"}
+
+
+@pytest.mark.asyncio
+async def test_essai_compte_qui_ne_se_connecte_pas_remis_comme_avant(tmp_path):
+    ctx, launched, running = _trial_ctx(tmp_path, broken=("2_S",))
+
+    async def say(t):
+        pass
+    res = await groups.run_trial(ctx, say, wait_s=0.1)
+    assert res["comptes"]["2_S"]["echec"] and groups.group_of(tmp_path / "inst" / "2_S") == 0
+    assert [x for x in launched if x[0] == "2_S"][-1] == ("2_S", 0) and len(running) == 6
+    assert "remis comme avant" in groups.screen(ctx)[0]
+
+
+@pytest.mark.asyncio
+async def test_essai_disque_plein_aucun_compte_arrete(tmp_path, monkeypatch):
+    ctx, launched, _ = _trial_ctx(tmp_path)
+    monkeypatch.setattr(groups, "FREE_GB", 1e9)
+
+    async def say(t):
+        pass
+    res = await groups.run_trial(ctx, say, wait_s=0.1)
+    assert launched == [] and "disque" in res["erreur"] and groups.mode(ctx.db) == ""

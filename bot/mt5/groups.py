@@ -11,10 +11,16 @@ Un préfixe Wine = un seul processus wineserver, qui ne travaille que sur UN pro
 - un préfixe de groupe est une COPIE du préfixe principal (mêmes clés de chiffrement Windows : MT5 y retrouve les mots
   de passe qu'il a mémorisés) ; son dossier Common (fichiers d'échange bot ↔ EA) est un lien vers celui du préfixe
   principal : le bot lit et écrit au même endroit pour tous les terminaux.
+
+Bot 4.33.0 : retirés en 4.11.0 (aucun gain), les groupes reviennent avec UNE différence : les terminaux d'un groupe ET son
+wineserver sont attachés au MÊME processeur (l'affinité n'existait pas en 4.10.0). Mesuré sur un VPS à 6 cœurs, compte démo :
+connexion en 23-52 s sur le même processeur, 55-73 s tout libre, 76-90 s terminal attaché et wineserver libre.
+État gardé dans la base (clé wine_groups) : « » = un seul environnement, « essai » = 4 comptes, « tous » = tous les comptes.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -24,6 +30,31 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 GROUP_FILE = "wine_groupe.txt"
 _LOCK: asyncio.Lock | None = None
+GROUP = 4                                # terminaux par environnement (et par processeur)
+MODE_KEY, TRIAL_KEY = "wine_groups", "wine_essai"
+FAILED: set[str] = set()                 # pas connectés dans un groupe, remis dans le principal : pas réessayés avant le prochain démarrage du bot
+FREE_GB = 3.0                            # place à laisser sur le disque après la copie d'un environnement
+
+
+def mode(db) -> str:
+    get = getattr(db, "meta_get", None)
+    return get(MODE_KEY) if get else ""
+
+
+def size(cfg, db) -> int:
+    """Terminaux par groupe pour TOUS les comptes (0 = pas de groupes ; l'essai ne concerne que ses 4 comptes)."""
+    return int(getattr(cfg.wine, "group_size", 0) or 0) or (GROUP if mode(db) == "tous" else 0)
+
+
+def core_of(n: int, ncpu: int | None = None) -> int:
+    """Processeur du groupe n : celui de ses terminaux et de son wineserver."""
+    return int(n) % (ncpu or os.cpu_count() or 1)
+
+
+def active_group(folder: Path, main: Path) -> int:
+    """Groupe réellement utilisé par ce terminal (0 = principal, ou environnement du groupe pas prêt)."""
+    n = group_of(folder)
+    return n if n > 0 and prefix_ready(group_prefix(main, n)) else 0
 
 
 def _lock() -> asyncio.Lock:
@@ -87,6 +118,9 @@ def ensure_prefix(main: Path, n: int, user: str | None = None) -> Path:
     tmp = dst.with_name(dst.name + ".copie")
     shutil.rmtree(tmp, ignore_errors=True)
     src_common = common_dir(main, user).resolve()
+    need, free = _tree_size(main) / 2**30, shutil.disk_usage(main.parent).free / 2**30
+    if free < need + FREE_GB:
+        raise RuntimeError(f"disque trop plein pour un environnement Wine de plus ({need:.1f} Go à copier, {free:.1f} Go libres)")
 
     def ignore(d: str, names: list[str]) -> list[str]:
         out = []
@@ -123,6 +157,17 @@ def ensure_prefix(main: Path, n: int, user: str | None = None) -> Path:
     _link_common(main, dst, user)
     log.warning("environnement Wine n°%d créé (%s) en %.0f s", n, dst, time.monotonic() - t0)
     return dst
+
+
+def _tree_size(root: Path) -> int:
+    total = 0
+    for d, _, names in os.walk(root):
+        for nm in names:
+            try:
+                total += os.lstat(os.path.join(d, nm)).st_blocks * 512
+            except OSError:
+                continue
+    return total
 
 
 def _link_common(main: Path, dst: Path, user: str | None = None) -> None:
@@ -173,11 +218,11 @@ def existing_groups(main: Path) -> set[int]:
     return out
 
 
-async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None) -> int:
+async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None, limit: int = 0) -> int:
     """Place un terminal (pas encore lancé) dans un groupe ; crée l'environnement si besoin. 0 = groupes désactivés.
-    Un terminal qui a déjà un groupe le garde."""
-    size = int(getattr(cfg.wine, "group_size", 0) or 0)
-    if size <= 0:
+    Un terminal qui a déjà un groupe le garde. limit : taille imposée (essai), sinon celle du réglage."""
+    per = limit or size(cfg, db)
+    if per <= 0:
         return 0
     cur = group_of(folder)
     main = cfg.wine.options().prefix_path()
@@ -188,7 +233,7 @@ async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None) -> int:
             await asyncio.to_thread(ensure_prefix, main, cur)
             return cur
         folders = [Path(i.folder) for i in db.list() if Path(i.folder) != Path(folder) and i.id != exclude_id]
-        n = choose(counts(folders), size, existing_groups(main))
+        n = choose(counts(folders), per, existing_groups(main))
         if say and not prefix_ready(group_prefix(main, n)):
             await say(f"🍷 Préparation de l'environnement Wine n°{n} (1 à 3 min, une seule fois)…")
         await asyncio.to_thread(ensure_prefix, main, n)
@@ -198,28 +243,34 @@ async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None) -> int:
 
 def summary(cfg, db) -> str:
     """« 3 environnements : 4 · 4 · 4 » (+ comptes encore dans le principal)."""
-    size = int(getattr(cfg.wine, "group_size", 0) or 0)
-    if size <= 0:
+    per = size(cfg, db)
+    if per <= 0:
         return ""
     folders = [Path(i.folder) for i in db.list()]
     cnt = counts(folders)
     rest = len(folders) - sum(cnt.values())
     if not cnt:
-        return f"🍷 Wine : un seul environnement ({len(folders)} terminal(aux)) · répartition par {size} à venir"
+        return f"🍷 Wine : un seul environnement ({len(folders)} terminal(aux)) · répartition par {per} à venir"
     parts = " · ".join(str(cnt[g]) for g in sorted(cnt))
-    return (f"🍷 Wine : {len(cnt)} environnement(s) ({parts}, {size} max chacun)"
+    return (f"🍷 Wine : {len(cnt)} environnement(s) ({parts}, {per} max chacun)"
             + (f" · {rest} encore dans le principal" if rest else ""))
 
 
-async def rebalance(ctx, say=None, wait_s: float = 600.0) -> list[str]:
+def pending(ctx) -> list:
+    """Comptes à placer dans un groupe (ceux qui n'ont pas pu s'y connecter ne sont pas réessayés en boucle)."""
+    return [i for i in ctx.db.list() if group_of(Path(i.folder)) == 0 and ctx.mgr.folder_ok(i)
+            and i.desired_state != "EN_CREATION" and i.id not in FAILED]
+
+
+async def rebalance(ctx, say=None, wait_s: float = 900.0) -> list[str]:
     """Répartition initiale : chaque compte encore dans le préfixe principal passe dans un groupe, UN PAR UN (arrêt propre,
     relance dans son environnement, attente de l'EA connecté). Échec → remis dans le principal et relancé.
     Renvoie les lignes du compte rendu."""
     from storage.db import DEMARRE, MAINTENANCE
     cfg, db, mgr, status = ctx.cfg, ctx.db, ctx.mgr, ctx.status
-    if int(getattr(cfg.wine, "group_size", 0) or 0) <= 0:
+    if size(cfg, db) <= 0:
         return []
-    todo = [i for i in db.list() if group_of(Path(i.folder)) == 0 and mgr.folder_ok(i) and i.desired_state != "EN_CREATION"]
+    todo = pending(ctx)
     report: list[str] = []
     for k, inst in enumerate(todo, 1):
         running = mgr.is_running(inst)
@@ -230,6 +281,7 @@ async def rebalance(ctx, say=None, wait_s: float = 600.0) -> list[str]:
             n = await assign(cfg, db, Path(inst.folder), inst.id, say)   # environnement prêt AVANT l'arrêt du terminal
         except Exception as exc:
             log.exception("répartition %s", inst.id)
+            FAILED.add(inst.id)
             report.append(f"❌ {inst.label} : {exc}")
             continue
         if not running:
@@ -248,6 +300,7 @@ async def rebalance(ctx, say=None, wait_s: float = 600.0) -> list[str]:
             continue
         # échec : retour dans le préfixe principal
         log.warning("répartition : %s ne se connecte pas dans l'environnement %d : retour au principal", inst.id, n)
+        FAILED.add(inst.id)
         set_group(Path(inst.folder), 0)
         await mgr.stop(inst, force=True, set_desired=None)
         if not mgr.is_running(inst):
@@ -319,3 +372,153 @@ async def regroup(ctx, say=None, wait_s: float = 600.0) -> list[str]:
     if freed:
         report.append(f"🗑 {freed} environnement(s) Wine supprimé(s) (place disque rendue)")
     return report
+
+
+# ---------------------------------------------------------------- essai sur 4 comptes (Bot 4.33.0)
+def trial(db) -> dict:
+    """Dernier essai : {"comptes": {id: {"avant": s, "groupe": s}}, "fini": bool, "erreur": str}."""
+    try:
+        return json.loads(db.meta_get(TRIAL_KEY) or "{}")
+    except ValueError:
+        return {}
+
+
+def trial_accounts(ctx, n: int = GROUP) -> list:
+    """Comptes de l'essai : connectés, hors clôture au seuil ; ceux sans position d'abord, puis par numéro."""
+    from storage.db import DEMARRE
+    out = []
+    for i in ctx.db.list():
+        st = ctx.status.read(i.id)
+        if (i.desired_state == DEMARRE and group_of(Path(i.folder)) == 0 and st is not None and st.connecte
+                and not st.phase_cloture500 and ctx.mgr.is_running(i)):
+            out.append((st.positions > 0, i.login, i))
+    return [i for *_, i in sorted(out, key=lambda x: x[:2])[:n]]
+
+
+async def _timed_restart(ctx, inst, wait_s: float) -> float | None:
+    """Redémarre un compte ; secondes entre le lancement et le compte connecté (None : pas connecté ou pas redémarré)."""
+    if await ctx.mgr.stop(inst, force=False, set_desired=None) == "attente_cloture":
+        return None
+    if not ctx.mgr.is_running(inst):                       # sinon : déjà relancé par la surveillance
+        ctx.mgr.launch(inst)
+    t0 = ctx.mgr.launched_at.get(inst.id, time.time())
+    return round(time.time() - t0, 1) if await _connected(ctx.status, inst.id, wait_s) else None
+
+
+async def run_trial(ctx, say, wait_s: float = 900.0) -> dict:
+    """Même compte, mesuré avant puis dans son groupe complet : 4 redémarrages, passage dans le groupe, 4 redémarrages.
+    Un par un : un seul terminal démarre à la fois, avant comme après. Un compte qui ne se connecte pas revient au principal."""
+    db = ctx.db
+    insts = trial_accounts(ctx)
+    res: dict = {"comptes": {i.id: {} for i in insts}, "fini": False, "erreur": ""}
+
+    def save() -> None:
+        db.meta_set(TRIAL_KEY, json.dumps(res))
+    if len(insts) < 2:
+        res.update(fini=True, erreur="il faut au moins 2 comptes connectés")
+        save()
+        return res
+    db.meta_set(MODE_KEY, "essai")
+    save()
+    try:
+        await say("🍷 <b>Essai</b> : préparation de l'environnement Wine (1 à 3 min)…")
+        main = ctx.cfg.wine.options().prefix_path()
+        g = choose(counts([Path(i.folder) for i in db.list()]), GROUP, set())
+        await asyncio.to_thread(ensure_prefix, main, g)      # avant tout arrêt : un disque plein n'arrête aucun compte
+        for k, i in enumerate(insts, 1):
+            await say(f"🍷 <b>Essai 1/3</b> · temps actuel : {i.label} ({k}/{len(insts)})…")
+            res["comptes"][i.id]["avant"] = await _timed_restart(ctx, i, wait_s)
+            save()
+        for k, i in enumerate(insts, 1):
+            await say(f"🍷 <b>Essai 2/3</b> · passage dans le groupe : {i.label} ({k}/{len(insts)})…")
+            set_group(Path(i.folder), g)
+            if await _timed_restart(ctx, i, wait_s) is None:
+                await _back(ctx, i)
+                res["comptes"][i.id]["echec"] = True
+                save()
+        res["attache"] = await asyncio.to_thread(server_pinned, group_prefix(main, g), core_of(g))
+        for k, i in enumerate(insts, 1):
+            if res["comptes"][i.id].get("echec"):
+                continue
+            await say(f"🍷 <b>Essai 3/3</b> · temps dans le groupe : {i.label} ({k}/{len(insts)})…")
+            res["comptes"][i.id]["groupe"] = await _timed_restart(ctx, i, wait_s)
+            save()
+    except Exception as exc:
+        log.exception("essai des groupes")
+        res["erreur"] = str(exc)
+    res["fini"] = True
+    save()
+    if not counts([Path(i.folder) for i in db.list()]):       # personne dans le groupe : retour normal (environnement effacé)
+        db.meta_set(MODE_KEY, "")
+    log.info("essai des groupes : %s", res)
+    return res
+
+
+def server_pinned(prefix: Path, core: int) -> bool | None:
+    """Le wineserver du groupe est-il bien sur le processeur du groupe ? None : introuvable."""
+    from .procs import own_procs, wineserver_of
+    for p in own_procs("name"):
+        if (p.info.get("name") or "").lower() == "wineserver" and wineserver_of(p, prefix):
+            try:
+                return os.sched_getaffinity(p.pid) == {core}
+            except OSError:
+                return None
+    return None
+
+
+async def _back(ctx, inst) -> None:
+    log.warning("essai : %s ne se connecte pas dans son groupe : retour au principal", inst.id)
+    set_group(Path(inst.folder), 0)
+    await ctx.mgr.stop(inst, force=True, set_desired=None)
+    if not ctx.mgr.is_running(inst):
+        ctx.mgr.launch(inst)
+
+
+def trial_gain(res: dict) -> tuple[float, float] | None:
+    """(médiane avant, médiane dans le groupe) des comptes mesurés des deux côtés."""
+    from statistics import median
+    both = [(c["avant"], c["groupe"]) for c in res.get("comptes", {}).values() if c.get("avant") and c.get("groupe")]
+    return (median(a for a, _ in both), median(b for _, b in both)) if len(both) >= 2 else None
+
+
+def screen(ctx, busy: bool = False) -> tuple[str, list]:
+    """Écran « 🍷 Démarrage rapide » : explication, résultat de l'essai, boutons selon l'état."""
+    from html import escape
+    m, res = mode(ctx.db), trial(ctx.db)
+    names = {i.id: i.label for i in ctx.db.list(include_archived=True)}
+    lines = ["🍷 <b>Démarrage rapide (groupes de 4)</b>", "",
+             f"Chaque groupe de {GROUP} terminaux a son propre moteur Wine, sur le même processeur que lui : MT5 et Wine "
+             "échangent beaucoup plus vite."]
+    kb: list = []
+    if res:
+        lines += ["", "<b>Dernier essai</b> (lancement → connecté)"]
+        f = lambda v: f"{v:.0f} s" if v else "?"                                              # noqa: E731
+        for iid, c in res["comptes"].items():
+            lines.append(f"{escape(names.get(iid, iid))} : {f(c.get('avant'))} → "
+                         + ("↩️ pas connecté dans le groupe, remis comme avant" if c.get("echec") else f(c.get("groupe"))))
+        gain = trial_gain(res)
+        if gain:
+            a, b = gain
+            lines.append(f"Médiane : <b>{a:.0f} s → {b:.0f} s</b>. "
+                         + ("✅ Nettement plus rapide : à étendre." if b <= 0.7 * a else
+                            "➖ Gain trop faible : autant revenir comme avant."))
+        if res.get("attache", True) is not True:              # essai faussé : le dire plutôt que conclure
+            lines.append("⚠️ Le moteur Wine du groupe n'était pas sur le bon processeur : mesure à ne pas prendre en compte.")
+        if res.get("erreur"):
+            lines.append("⚠️ " + escape(res["erreur"]))
+    lines.append("")
+    if busy:
+        lines.append("⏳ Déplacement des comptes en cours : un message suit l'avancement.")
+    elif m == "tous":
+        lines.append(summary(ctx.cfg, ctx.db))
+        kb = [[("↩️ Revenir comme avant", "d:grp:off")]]
+    elif m == "essai":
+        if not res.get("fini"):
+            lines.append("⚠️ Essai interrompu (redémarrage du bot).")
+        lines.append("Les comptes de l'essai restent dans leur groupe jusqu'à ton choix.")
+        kb = [[("✅ Étendre à tous les comptes", "d:grp:all")], [("↩️ Revenir comme avant", "d:grp:off")]]
+    else:
+        lines.append(f"L'essai prend {GROUP} comptes connectés, sans position si possible, et compare leur temps de démarrage "
+                     f"avant et après. Chacun redémarre 3 fois, un par un. Les autres comptes ne sont pas touchés.")
+        kb = [[(f"▶️ Lancer l'essai sur {GROUP} comptes", "d:grp:go")]]
+    return "\n".join(lines), kb + [[("✖ Fermer", "d:close")]]

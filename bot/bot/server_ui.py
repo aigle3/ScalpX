@@ -41,6 +41,7 @@ def server_screen(st: sv.Stats | None, auto: dict[str, str], sudo: bool, flash: 
         [("🔃 Actualiser", "d:srv"), ("🧩 " + ("Couper" if webview else "Réactiver") + " WebView2", "d:wvw")],
         [("✅ Démarrage auto", "d:sva")] if bad else [],
         [("⏱ Démarrage des terminaux", "d:dem")],                # Bot 4.31.0 : durée et cause mesurées
+        [("🍷 Démarrage rapide", "d:grp")],                       # Bot 4.33.0 : groupes Wine de 4 (essai, puis tous)
         [("💻 Exécuter une commande", "d:shc")],                  # Bot 4.6.0 : diagnostic sans accès SSH
         [("🔁 Redémarrer le VPS", "d:rbt"), ("♻️ Réinitialiser", "d:rz")],
         [("🧨 Tout désinstaller", "d:uni")],

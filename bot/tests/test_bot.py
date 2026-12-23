@@ -2396,7 +2396,7 @@ async def test_terminal_attache_a_un_coeur_seulement_une_fois_l_ea_charge(svc, m
     a, b = seed(st, 91, "Demo-Server 1"), seed(st, 92, "Demo-Server 1")
     seen = []
     monkeypatch.setattr(procs, "PsutilProcesses", type(ctx.mgr.procs))
-    monkeypatch.setattr(procs, "pin_terminals", lambda p, targets: seen.append(targets) or 0)
+    monkeypatch.setattr(procs, "pin_terminals", lambda p, targets, servers=None: seen.append(targets) or 0)
     monkeypatch.setattr(app, "svc", lambda c: NS(ctx=ctx))
     ctx.status.remove(b.id)
     write_statut(ctx, a.id)
@@ -2405,3 +2405,31 @@ async def test_terminal_attache_a_un_coeur_seulement_une_fois_l_ea_charge(svc, m
     await app.j_pin(None)
     ka, kb = (procs.norm_path(ctx.mgr.exe(i)) for i in (a, b))
     assert set(seen[0]) == {ka} and set(seen[1]) == {ka, kb} and seen[0][ka] == seen[1][ka]
+
+
+@pytest.mark.asyncio
+async def test_boutons_demarrage_rapide(svc, monkeypatch):
+    """Bot 4.33.0 : 🍷 rien ne démarre à l'ouverture de l'écran ; essai, puis étendre ou revenir ; refusé si occupé."""
+    from mt5 import groups
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    gate, ran = asyncio.Event(), []
+
+    async def fake(c, say, wait_s=900.0):
+        ran.append(1)
+        await say("🍷 en cours")
+        await gate.wait()
+        c.db.meta_set(groups.MODE_KEY, "essai")
+        c.db.meta_set(groups.TRIAL_KEY, '{"comptes": {"1_A": {"avant": 200, "groupe": 180}, "2_A": {"avant": 190, "groupe": 185}}, "fini": true}')
+    monkeypatch.setattr(groups, "run_trial", fake)
+    await router.on_callback("d:grp")
+    assert ran == [] and "d:grp:go" in str(sender.sent[-1])
+    await router.on_callback("d:grp:go")
+    assert await _until(lambda: ran == [1]) and router.groups_busy()
+    assert "en cours" in await router.on_callback("d:grp:all") and groups.mode(ctx.db) == ""
+    gate.set()
+    assert await _until(lambda: not router.groups_busy())
+    assert "Gain trop faible" in sender.sent[-1][1] and "d:grp:off" in str(sender.sent[-1])
+    await router.on_callback("d:grp:all")
+    assert groups.mode(ctx.db) == "tous"
+    await router.on_callback("d:grp:off")
+    assert groups.mode(ctx.db) == ""

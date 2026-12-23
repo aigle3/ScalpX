@@ -64,6 +64,7 @@ class Launch:
     auth_s: int | None = None          # journal MT5 : 1re ligne → « authorized »
     gap_s: int | None = None           # … plus long silence
     gap_after: str = ""                # … ligne qui le précède
+    group: int = 0                     # Bot 4.33.0 : groupe Wine (0 = environnement principal)
     waits: str = ""                    # ce que le fil principal attend dans le noyau (3 plus fréquents)
 
 
@@ -177,10 +178,11 @@ def _uses_ntsync(pids: list[int], proc: Path = PROC) -> bool | None:
     return False if seen else None
 
 
-def _wineserver(uid: int) -> int | None:
-    from .procs import own_procs
+def _wineserver(uid: int, prefix: Path | None = None) -> int | None:
+    """wineserver du préfixe demandé ; sans préfixe : le premier trouvé."""
+    from .procs import own_procs, wineserver_of
     for p in own_procs("name"):
-        if (p.info.get("name") or "").lower() == "wineserver":
+        if (p.info.get("name") or "").lower() == "wineserver" and (prefix is None or wineserver_of(p, prefix)):
             return p.pid
     return None
 
@@ -189,8 +191,8 @@ def _wineserver(uid: int) -> int | None:
 class Sampler:
     """Un relevé par appel à tick() ; les compteurs du noyau sont cumulés dans Launch."""
 
-    def __init__(self, rec: Launch, find_pid, clock=time.monotonic) -> None:
-        self.rec, self.find_pid, self.clock = rec, find_pid, clock
+    def __init__(self, rec: Launch, find_pid, clock=time.monotonic, prefix: Path | None = None) -> None:
+        self.rec, self.find_pid, self.clock, self.prefix = rec, find_pid, clock, prefix
         self.uid = os.getuid()
         self.pid: int | None = None
         self.ws: int | None = None
@@ -240,7 +242,7 @@ class Sampler:
         # wineserver
         w = _proc_cpu(self.ws) if self.ws else None
         if w is None:
-            self.ws = _wineserver(self.uid)
+            self.ws = _wineserver(self.uid, self.prefix)
             self.wcpu = _proc_cpu(self.ws) if self.ws else None
         else:
             d = max(0.0, w - (self.wcpu or 0.0))
@@ -281,7 +283,8 @@ class Sampler:
 class LaunchMeter:
     """Mesure chaque lancement dans son propre fil ; garde les KEEP derniers dans data/demarrages.json."""
 
-    def __init__(self, path: Path, common: Path, period_s: float = 1.0) -> None:
+    def __init__(self, path: Path, common: Path, period_s: float = 1.0, wine_prefix: Path | None = None) -> None:
+        self.wine_prefix = wine_prefix                          # préfixe principal (None : wineserver quelconque)
         self.path, self.common, self.period_s = Path(path), Path(common), period_s
         self._lock = threading.Lock()
         self._active: dict[int, Launch] = {}
@@ -337,7 +340,12 @@ class LaunchMeter:
     def _measure(self, rec: Launch, folder: Path, marks: dict[str, int], find_pid) -> None:
         from core.status import StatusReader
         status = StatusReader(self.common)                      # lecteur propre au fil (pas de cache partagé)
-        s = Sampler(rec, find_pid)
+        prefix = None
+        if self.wine_prefix is not None:
+            from .groups import active_group, group_prefix
+            rec.group = active_group(folder, self.wine_prefix)
+            prefix = group_prefix(self.wine_prefix, rec.group) if rec.group else self.wine_prefix
+        s = Sampler(rec, find_pid, prefix=prefix)
         while True:
             time.sleep(self.period_s)
             if rec.stopped:
@@ -444,7 +452,7 @@ def detail(r: Launch) -> str:
     """Toutes les mesures d'un lancement, sur une ligne (journal du bot et rapport)."""
     n = lambda v: "?" if v is None else f"{v:.0f}"                                              # noqa: E731
     return (f"{'connecté en' if r.ok else 'arrêté avant la connexion, après' if r.stopped else 'NON connecté après'} {n(r.total_s)} s (EA {n(r.ea_s)} s) ; {r.together} ensemble, "
-            f"{r.running} en marche ; CPU {n(r.cpu_pct)} %, steal {n(r.steal_pct)} % ; calcul {n(r.term_cpu_s)} s, attente processeur "
+            f"{r.running} en marche{f', groupe {r.group}' if r.group else ''} ; CPU {n(r.cpu_pct)} %, steal {n(r.steal_pct)} % ; calcul {n(r.term_cpu_s)} s, attente processeur "
             f"{n(r.wait_cpu_s)} s (dont attaché {n(r.wait_pin_s)} s sur {n(r.pinned_s)} s) ; wineserver {n(r.ws_cpu_s)} s, à fond "
             f"{n(r.ws_full_s)} s ; disque {n(r.io_s)} s, mémoire {n(r.mem_s)} s, swap {n(r.swap_mb)} Mo ; connexion {n(r.syn_s)} s, "
             f"DNS {n(r.dns_s)} s ; journal MT5 {n(r.auth_s)} s, silence {n(r.gap_s)} s ; fil principal : {r.waits or '?'}")

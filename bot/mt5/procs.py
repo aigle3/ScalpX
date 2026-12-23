@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -145,12 +146,21 @@ class PsutilProcesses:
         """Lance `terminal64.exe /portable [/config:ini]` détaché, dans le dossier de l'instance.
         Linux (Bot 3.15.0) : `wine <exe> /portable /config:Z:\\…` avec le préfixe et l'écran virtuel, dans sa propre session."""
         args, env, extra = self.command(exe, ["/portable"] + ([f"/config:{ini}"] if ini is not None else []))
+        core = self._group_core(exe)
+        if core is not None:                       # Bot 4.33.0 : attaché dès la 1re seconde ; son wineserver, créé par lui, en hérite
+            args = ["taskset", "-c", str(core), *args]
         proc = subprocess.Popen(args, cwd=str(Path(exe).parent), env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 close_fds=True, **extra)
         log.info("terminal lancé : %s (pid %s)%s", Path(exe).parent.name, proc.pid, " avec /config" if ini else "")
         self._invalidate()
         return proc.pid
+
+    def _group_core(self, exe: Path) -> int | None:
+        """Processeur du groupe Wine de ce terminal ; None : pas de groupe (ou pas de taskset)."""
+        from .groups import active_group, core_of
+        n = active_group(Path(exe).parent, self.wine.prefix_path())
+        return core_of(n) if n and (os.cpu_count() or 1) > 1 and shutil.which("taskset") else None
 
     def command(self, exe: Path, args: list[str]) -> tuple[list[str], dict | None, dict]:
         """(ligne de commande, environnement, options Popen) pour lancer un exécutable MT5 détaché par Wine.
@@ -205,21 +215,54 @@ class PsutilProcesses:
         return n
 
 
-def pin_plan(running: list, ncpu: int | None = None) -> dict[str, int]:
+def server_dir(prefix: Path) -> str:
+    """Nom du dossier de travail du wineserver d'un préfixe (server-<périphérique>-<inode>, en hexadécimal)."""
+    st = os.stat(prefix)
+    return f"server-{st.st_dev:x}-{st.st_ino:x}"
+
+
+def wineserver_of(p: psutil.Process, prefix: Path) -> bool:
+    """Ce wineserver est-il celui de ce préfixe ? (dossier courant, sinon variable WINEPREFIX)"""
+    try:
+        if Path(p.cwd()).name == server_dir(prefix):
+            return True
+    except (psutil.Error, OSError):
+        pass
+    try:
+        return norm_path(p.environ().get("WINEPREFIX") or "/") == norm_path(prefix)
+    except (psutil.Error, OSError):
+        return False
+
+
+def pin_plan(running: list, ncpu: int | None = None, groups: dict[str, int] | None = None) -> dict[str, int]:
     """Bot 4.14.5 : répartition ÉQUILIBRÉE et STABLE des terminaux EN MARCHE (avant : rang parmi TOUS les comptes, arrêtés
     compris → jusqu'à 4 terminaux sur un cœur et 2 sur un autre, et tout décalé à chaque ajout / suppression de compte).
     running : instances lancées (attribut login) ; renvoie id → processeur. Tri par numéro de compte ; le cœur 0 (bot,
-    écran virtuel, système) est servi en dernier quand la division ne tombe pas juste."""
+    écran virtuel, système) est servi en dernier quand la division ne tombe pas juste.
+    Bot 4.33.0 : groups (id → groupe Wine) : un groupe entier sur son processeur ; les autres vont sur les moins chargés."""
     ncpu = ncpu or os.cpu_count() or 1
+    if groups:
+        from .groups import core_of
+        plan = {i.id: core_of(groups[i.id], ncpu) for i in running if groups.get(i.id)}
+        load = [0] * ncpu
+        for c in plan.values():
+            load[c] += 1
+        for i in sorted((i for i in running if i.id not in plan), key=lambda i: (int(getattr(i, "login", 0) or 0), str(i.id))):
+            c = min(range(ncpu), key=lambda x: (load[x], (x - 1) % ncpu))
+            plan[i.id] = c
+            load[c] += 1
+        return plan
     order = sorted(running, key=lambda i: (int(getattr(i, "login", 0) or 0), str(getattr(i, "id", ""))))
     return {i.id: (k + 1) % ncpu for k, i in enumerate(order)}
 
 
-def pin_terminals(procs: "PsutilProcesses", targets: dict[str, int], ncpu: int | None = None) -> int:
+def pin_terminals(procs: "PsutilProcesses", targets: dict[str, int], ncpu: int | None = None,
+                  servers: dict[Path, int] | None = None) -> int:
     """Bot 4.12.0 : chaque terminal (TOUS ses fils d'exécution) attaché à un seul processeur ; wineserver garde tous les
     processeurs. Sous Wine, un terminal réparti sur plusieurs cœurs passe beaucoup de temps à se synchroniser entre eux
     (temps « système ») : mesuré sur le VPS (12 terminaux, 4 cœurs) : système 42 % → 29 %, attente CPU 58 % → 38 %.
-    targets : chemin normalisé de terminal64.exe → numéro de processeur. Renvoie le nombre de fils modifiés."""
+    targets : chemin normalisé de terminal64.exe → numéro de processeur. servers (Bot 4.33.0) : préfixe Wine d'un groupe →
+    processeur de son wineserver (le même que ses terminaux). Renvoie le nombre de fils modifiés."""
     ncpu = ncpu or os.cpu_count() or 1
     if ncpu < 2 or not hasattr(os, "sched_setaffinity"):
         return 0
@@ -230,7 +273,7 @@ def pin_terminals(procs: "PsutilProcesses", targets: dict[str, int], ncpu: int |
         try:
             name = (p.info.get("name") or "").lower()
             if name == "wineserver":
-                want = every
+                want = next(({c % ncpu} for pre, c in (servers or {}).items() if wineserver_of(p, pre)), every)
             else:
                 pe = procs._exe_of(p, names)
                 if not pe or norm_path(pe) not in targets:
