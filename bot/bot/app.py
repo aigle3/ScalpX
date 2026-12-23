@@ -618,6 +618,10 @@ async def j_update(context: ContextTypes.DEFAULT_TYPE) -> None:
         s._plan_cache = (key, time.monotonic(), plan)
     if plan is None:
         return
+    root = Path(__file__).resolve().parent.parent
+    if cfg.update.github and await loop.run_in_executor(None, upd.reconcile_installed, s.ctx.db, plan, root):
+        s._plan_cache = None                                  # Bot 4.31.1 : nouvelle recherche au prochain passage (1 min)
+        return
     pending = "" if plan.empty else plan.stamp
     if pending != s.ctx.db.meta_get("update_pending"):          # 🔔 sur le bouton « Mises à jour » du tableau de bord
         s.ctx.db.meta_set("update_pending", pending)

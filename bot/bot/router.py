@@ -2912,13 +2912,19 @@ class Router:
         from pathlib import Path as _P
         cfg = self.ctx.cfg
         loop = asyncio.get_running_loop()
+        root = _P(__file__).resolve().parent.parent
         if cfg.update.github:
-            inst_c = (self.ctx.db.meta_get("installed_commit") or "").split(" ")[0]
-            res = await loop.run_in_executor(None, lambda: gh.fetch(cfg, force=True, installed=inst_c))   # sans délai
-            if not res.ok:
-                await self.sender.send(self.chat_id, f"⚠️ Mises à jour : {esc(res.error)}", [[("✖ Fermer", "d:close")]], True)
-                return
-        plan = await loop.run_in_executor(None, upd.plan_update, cfg, _P(__file__).resolve().parent.parent)
+            for again in (True, False):                           # Bot 4.31.1 : 2e recherche si le commit installé était faux
+                inst_c = (self.ctx.db.meta_get("installed_commit") or "").split(" ")[0]
+                res = await loop.run_in_executor(None, lambda: gh.fetch(cfg, force=True, installed=inst_c))   # sans délai
+                if not res.ok:
+                    await self.sender.send(self.chat_id, f"⚠️ Mises à jour : {esc(res.error)}", [[("✖ Fermer", "d:close")]], True)
+                    return
+                plan = await loop.run_in_executor(None, upd.plan_update, cfg, root)
+                if not again or plan is None or not await loop.run_in_executor(None, upd.reconcile_installed, self.ctx.db, plan, root):
+                    break
+        else:
+            plan = await loop.run_in_executor(None, upd.plan_update, cfg, root)
         if plan is None:
             await self.sender.send(self.chat_id, "⚠️ Aucun paquet de mise à jour trouvé (GitHub non configuré ?).", [[("✖ Fermer", "d:close")]], True)
             return

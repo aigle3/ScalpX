@@ -2337,3 +2337,46 @@ async def test_compte_rendu_des_demarrages(svc):
     n = len(sender.sent)
     await router.on_callback("d:dem")
     assert len(sender.sent) == n + 1 and "42 s" in sender.sent[-1][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cas", ["deja_en_place", "paquet_plus_ancien"])
+async def test_mise_a_jour_proposee_malgre_un_commit_installe_faux(svc, tmp_path, monkeypatch, cas):
+    """Bot 4.31.1 : base restaurée d'un autre serveur (ou 🔧) → commit installé faux ; « Tout est à jour » sans fin avant."""
+    import io
+    import zipfile
+    import bot.router as r
+    from core import github as gh
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    root = tmp_path / "botinst"
+    (root / "bot").mkdir(parents=True)
+    (root / "main.py").write_text("v2")
+    (root / "version.txt").write_text("2.0.0")
+    rel = tmp_path / "release"
+    ver = "2.0.0" if cas == "deja_en_place" else "1.0.0"
+    pkg = {"main.py": "v2" if cas == "deja_en_place" else "v1", "version.txt": ver}
+    (rel / "bot").mkdir(parents=True)
+    for k, v in pkg.items():
+        (rel / "bot" / k).write_text(v)
+    b2, b3 = "b" * 40, "c" * 40
+    (rel / ".commit.json").write_text(json.dumps({"sha": b2, "message": f"Bot {ver}"}))
+    ctx.cfg.update.github, ctx.cfg.update.source = "x/y", str(rel)
+    ctx.db.meta_set("installed_commit", "aaaaaaa Bot 1.0.0")
+    monkeypatch.setattr(r, "__file__", str(root / "bot" / "router.py"))
+
+    def http(url, headers):
+        c = {"sha": b3, "commit": {"message": "Bot 3.0.0"}}
+        if "info/refs" in url:
+            return 200, f"003f{b3} refs/heads/stable\n".encode()
+        if "/commits/" in url:
+            return 200, json.dumps(c).encode()
+        if "/compare/" in url:
+            return 200, json.dumps({"status": "ahead", "commits": [c]}).encode()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("r/bot/main.py", "v3")
+            z.writestr("r/bot/version.txt", "3.0.0")
+        return 200, buf.getvalue()
+    monkeypatch.setattr(gh, "http_get", http)
+    await router.check_updates_now()
+    assert "Mise à jour ScalpX disponible" in sender.sent[-1][1] and "3.0.0" in sender.sent[-1][1]

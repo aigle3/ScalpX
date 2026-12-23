@@ -181,6 +181,34 @@ def plan_update(cfg: Config, bot_root: Path) -> UpdatePlan | None:
     return plan
 
 
+def reconcile_installed(db, plan: UpdatePlan, bot_root: Path) -> bool:
+    """Bot 4.31.1 : remet d'accord le commit « installé » noté dans la base et ce qui est RÉELLEMENT installé.
+    Une sauvegarde restaurée (base d'un autre serveur) ou 🔧 Installation système (fichiers posés sans passer par le bot)
+    laissait un ancien commit : le paquet déjà en place semblait « pas encore installé », et core.github.fetch attendait sans
+    fin (« Tout est à jour » alors qu'une version était publiée). True si corrigé : refaire fetch() avant de proposer."""
+    info = commit_info(plan.source)
+    sha = str(info.get("sha") or "")
+    noted = (db.meta_get("installed_commit") or "").split(" ")[0]
+    if not sha or not noted or sha.startswith(noted):
+        return False
+    if plan.empty:                                              # ce paquet est en place, fichier par fichier
+        msg = (str(info.get("message") or "").splitlines() or [""])[0][:60]
+        db.meta_set("installed_commit", f"{sha[:7]} {msg}".strip())
+    elif () < _bot_version(plan.source / "bot") < _bot_version(bot_root):   # paquet plus ancien que le bot : jamais proposé
+        db.meta_set("installed_commit", "")                     # inconnu : la dernière publication est téléchargée directement
+    else:
+        return False
+    log.info("commit installé corrigé : %s → %s", noted, (db.meta_get("installed_commit") or "inconnu")[:7])
+    return True
+
+
+def _bot_version(bot_dir: Path) -> tuple[int, ...]:
+    try:
+        return _vt((bot_dir / "version.txt").read_text(encoding="utf-8-sig").strip())
+    except OSError:
+        return ()
+
+
 def _copy(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.name + ".upd")
