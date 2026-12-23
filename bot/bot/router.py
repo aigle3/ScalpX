@@ -308,6 +308,9 @@ class Router:
             return await self._uninstall_wine_cb(p)
         elif sub in ("srv", "sva", "rbt", "uni", "rup", "wvw"):  # Bot 3.18.0 : 🖥 Serveur (Linux)
             return await self._server_cb(sub, p)
+        elif sub == "dem":                                      # Bot 4.31.0 : ⏱ derniers démarrages mesurés
+            await self.send_launch_report()
+            return ""
         elif sub == "bkp":                                      # Bot 4.2.0 : ☁️ écran Sauvegarde
             self.dash.goto("bkp")
         elif sub == "bknever":
@@ -1264,6 +1267,7 @@ class Router:
             except Exception:
                 log.debug("progression des terminaux", exc_info=True)
 
+        t_begin = time.time()
         # 1) arrêt : tous en même temps (fermer libère du CPU, inutile d'attendre)
         to_start = list(insts)
         if verb in ("stop", "rst"):
@@ -1335,7 +1339,28 @@ class Router:
                                + "\n".join(f"<b>{esc(i.label)}</b> : {esc(line[i.id])[:150]}" for i in insts),
                                [[("✖ Fermer", "d:close")]])
         await self.dash.refresh(force=True)
+        if verb in ("start", "rst") and to_start:
+            self._bg(self.send_launch_report(t_begin))
         return good
+
+    async def send_launch_report(self, since: float | None = None) -> None:
+        """Bot 4.31.0 : ⏱ durée des démarrages et cause mesurée. since : ceux d'un lancement groupé qui vient de finir (attend la
+        fin des mesures, 1 min au plus) ; sinon les 30 derniers."""
+        from mt5 import launchdiag
+        meter = self.ctx.mgr.meter
+        if meter is None:
+            return
+        if since is not None:
+            for _ in range(60):
+                if not meter.active():
+                    break
+                await asyncio.sleep(1.0)
+        rows = meter.since(since) if since is not None else meter.since(0)[-30:]
+        if since is not None and not rows:
+            return
+        names = {i.id: i.label for i in self.ctx.db.list()}
+        await self.sender.send(self.chat_id, launchdiag.report(rows, lambda iid: names.get(iid, iid))[:3900],
+                               [[("✖ Fermer", "d:close")]], True)
 
     # ------------------------------------------------------------------ 💾 presets centraux
     def _running(self) -> list:

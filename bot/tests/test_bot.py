@@ -2307,3 +2307,33 @@ async def test_comptes_deja_actifs_une_seule_alerte_sonore(svc):
         assert all(i.desired_state == DEMARRE and ctx.mgr.is_running(i) for i in ctx.db.list() if i.login in (5002, 5003))
     finally:
         await ea.stop()
+
+
+@pytest.mark.asyncio
+async def test_compte_rendu_des_demarrages(svc):
+    """Bot 4.31.0 : ⏱ envoyé après « Redémarrer tous », et sur demande depuis 🖥 Serveur ; une panne de mesure ne bloque rien."""
+    from mt5.launchdiag import Launch
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    st = ctx_stack(svc)
+    a = seed(st, 91, "Demo-Server 1")
+    ctx.cfg.timing.wait_online_limit_s = 1
+
+    class Meter:
+        rows: list = []
+
+        def start(self, iid, folder, find_pid, running):
+            self.rows = [Launch(iid, int(time.time()), total_s=42, ok=True)]
+            raise OSError("mesure en panne")
+
+        def active(self):
+            return 0
+
+        def since(self, ts):
+            return [r for r in self.rows if r.ts >= int(ts)]
+    ctx.mgr.meter = Meter()
+    await router._terminals([a], "rst")
+    assert ctx.mgr.is_running(a)
+    assert await _until(lambda: any("Démarrage des terminaux" in m[1] and "42 s" in m[1] for m in sender.sent))
+    n = len(sender.sent)
+    await router.on_callback("d:dem")
+    assert len(sender.sent) == n + 1 and "42 s" in sender.sent[-1][1]

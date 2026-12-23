@@ -165,6 +165,8 @@ def make_ctx(cfg: Config) -> "Ctx":
     status = StatusReader(common)
     cmdq = CommandQueue(common)
     mgr = InstanceManager(cfg, db, PsutilProcesses(wine=cfg.wine.options()), status, cmdq)   # terminaux lancés par Wine
+    from mt5.launchdiag import LaunchMeter
+    mgr.meter = LaunchMeter(cfg.paths.data / "demarrages.json", cfg.paths.common())   # Bot 4.31.0 : ⏱ démarrages mesurés
     creator = InstanceCreator(cfg, db, mgr, status)
     deploy = DeployManager(cfg, db, mgr, status, cmdq)
     watchdog = Watchdog(cfg, db, mgr, status, _noop_alert)          # remplacé par le routeur au démarrage

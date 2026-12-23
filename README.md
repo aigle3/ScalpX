@@ -130,6 +130,7 @@ flowchart TD
 | Utiliser un autre courtier que RoboForex | 👥 Comptes → 🏦 Courtiers → ➕ : un nom de serveur (ex. `Exness-MT5Real8`) puis le lien « Télécharger pour PC » de son site |
 | Installer une mise à jour | 🛠 Système → ⬆ Mises à jour (🔔 quand une version attend) |
 | Voir le serveur | 🛠 Système → 🖥 Serveur (CPU, RAM, disque, processus) |
+| Savoir pourquoi un terminal démarre lentement | 🖥 Serveur → ⏱ Démarrage des terminaux (durée par compte et cause mesurée ; envoyé aussi après un redémarrage de tous) |
 | Redémarrer le VPS | 🖥 Serveur → 🔁 Redémarrer le VPS (confirmation) |
 | Lancer une commande sur le serveur (diagnostic, sans SSH) | 🖥 Serveur → 💻 Exécuter une commande (confirmée, utilisateur `scalpx`, 2 min max, sortie renvoyée) |
 | Tout effacer sauf bot, BASE et presets | 🖥 Serveur → ♻️ Réinitialiser (double confirmation) |

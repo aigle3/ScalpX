@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 class InstanceManager:
     def __init__(self, cfg: Config, db: Database, procs: ProcessAPI, status: StatusReader, cmdq: CommandQueue) -> None:
         self.cfg, self.db, self.procs, self.status, self.cmdq = cfg, db, procs, status, cmdq
+        self.meter = None                 # Bot 4.31.0 : mesure des démarrages (LaunchMeter), posée par main.py
 
     # ---- chemins
     def folder(self, inst: Instance) -> Path:
@@ -61,7 +62,23 @@ class InstanceManager:
             ini = write_run_ini(Path(inst.folder), build_run_ini(inst.login, inst.server, self.cfg.mt5.ea_name, self.cfg.mt5.set_name,
                                                                  self.cfg.mt5.symbol, self.cfg.mt5.period, self.cfg.mt5.profile,
                                                                  self.cfg.mt5.max_bars))
+        self._measure(inst)
         return self.procs.launch(self.exe(inst), ini)
+
+    def _measure(self, inst: Instance) -> None:
+        """Bot 4.31.0 : ⏱ mesure de ce démarrage en arrière-plan ; jamais bloquant pour le lancement."""
+        if self.meter is None:
+            return
+        exe = self.exe(inst)
+
+        def find_pid() -> int | None:
+            found = self.procs.find(exe)
+            return found[0].pid if found else None
+        try:
+            running = sum(self.is_running(i) for i in self.db.list())
+            self.meter.start(inst.id, self.folder(inst), find_pid, running)
+        except Exception:
+            log.exception("mesure du démarrage de %s", inst.id)
 
     def start(self, inst: Instance, set_desired: bool = True) -> bool:
         """Lance une instance ; état souhaité → DEMARRE."""
