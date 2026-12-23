@@ -149,6 +149,9 @@ def make_ctx(cfg: Config) -> "Ctx":
     from core import fullbackup                                       # Bot 3.21.0 : ☁️ restauration posée → appliquée base fermée
     restored = fullbackup.apply_pending(cfg.paths.data)
     db = Database(cfg.paths.data / "scalpx.db")
+    fixed = db.reparer_dates_ajout()                                  # Bot 4.30.1 : avant l'archivage des comptes absents
+    if fixed:
+        logging.getLogger("main").info("date d'ajout d'origine retrouvée pour %d compte(s)", fixed)
     if restored:
         if not restored.startswith("ÉCHEC"):
             gone = fullbackup.archive_missing(db, cfg.paths.instances)

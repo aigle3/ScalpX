@@ -9,7 +9,8 @@
     recharge_vide   rechargement qui suit un compte vidé par une perte (après un retrait total : « depot »)
     correction      remise à zéro d'un solde négatif par le courtier (pas l'argent de l'utilisateur)
     retrait         retrait
-    sortie          solde d'un compte supprimé pendant la période
+    sortie          solde d'un compte supprimé pendant la période ; s'il est recréé ensuite, son solde au retour est un
+                    « apport » (rien si le solde n'a pas bougé). Compte recréé après une restauration : suivi continu
     transfert_out / transfert_in   retrait d'un compte suivi (30 min) d'un dépôt du même montant sur un autre
 - Comptes vidés (stop-out, revu en 4.28.1) : solde tombé à ≤ VIDE alors qu'il dépassait VIDE_AVANT (24 h, retraits
   déduits), et qui ne remonte pas tout seul (sinon : simple coupure de connexion). Le dépôt qui le recharge peut être
@@ -150,6 +151,19 @@ def drawdown(serie: list[tuple[int, float]], flux: list[tuple[int, float]]) -> t
             dd_e, creux = baisse, ts
             dd_p = max(-100.0, 100 * baisse / base) if base > 0 else -100.0
     return round(dd_e, 2), round(dd_p, 2), creux
+
+
+def _absence(db, iid: str, depart: int, retour: int, pts: list, mv: list[dict]) -> list:
+    """Compte supprimé à `depart` puis recréé à `retour` : son argent sort, puis revient (mouvements ajoutés à `mv`), et la
+    courbe passe par 0 entre les deux. Rien si le solde est le même au retour. Renvoie les points."""
+    avant, revenu = db.balance_before(iid, depart + 1), db.balance_next_above(iid, retour - 1, float("-inf"))
+    if avant is None or revenu is None or revenu["ts"] > pts[-1][0] or abs(revenu["balance"] - avant) <= 0.01:
+        return pts
+    t = int(revenu["ts"])
+    mv += [dict(ts=depart, type="sortie", montant=round(avant, 2)),
+           dict(ts=t, type="apport", montant=round(float(revenu["balance"]), 2))]
+    zero = [(z, 0.0, 0.0) for z in (depart + 200,) if z < t - 200]       # hors de la marge de _hors_mouvements
+    return sorted([p for p in pts if p[0] <= depart or p[0] >= t] + zero)
 
 
 def _statut(view, archived: bool) -> str:
@@ -345,7 +359,11 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         has_eq = any((r["equity"] or 0) > 0 for r in rows)                # colonne équité remplie pour ce compte ?
         pts = [(int(r["ts"]), float(r["balance"]), float(r["equity"] or 0) if has_eq else float(r["balance"]))
                for r in rows]
-        added = inst.created_at > since or (start is None and bool(pts) and pts[0][0] > since + 3600)
+        absences = [(g, r) for g, r in db.absences(inst.id) if since < r <= now]
+        for g, r in absences:                                              # supprimé au début de la période, revenu ensuite
+            if g < since:
+                rows, start = [x for x in rows if x["ts"] >= r], None
+        added = inst.created_at > since or (start is None and any(g < since for g, _ in absences)) or (start is None and bool(pts) and pts[0][0] > since + 3600)
         archived = bool(inst.archived_at and since <= inst.archived_at <= now)
         view = vmap.get(inst.id)
         if not archived and view is not None and view.st is not None:
@@ -353,6 +371,8 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
             pts.append((now, float(view.st.solde), eq))
         if not pts and start is not None:                                  # aucun point dans la période
             pts = [(now, float(start), float(start))]
+        if not pts:
+            continue
         a = dict(inst=inst, label=inst.label, view=view, added=added, archived=archived, mv=[])
         if added:
             t0, b0, _ = pts[0]
@@ -363,6 +383,9 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
             debut = float(start) if start is not None else pts[0][1]
             pts.insert(0, (since, debut, debut))
             a.update(debut=debut, t_first=since, date_ajout=None)
+        for g, r in absences:                                              # supprimé puis recréé pendant la période
+            if g >= since and g > a["t_first"]:
+                pts = _absence(db, inst.id, g, r, pts, a["mv"])
         tous = sorted(flux.get(inst.id, []), key=lambda f: f["ts"])
         vid, coupures = _vidages(db, inst.id, now, tous)
         a["vidages"] = [v for v in vid if v["ts"] >= since]

@@ -2296,7 +2296,8 @@ class Router:
 
     def _align_pending(self, inst) -> bool:
         """Bot 4.16.1 : compte créé depuis moins de 48 h, jamais encore conforme au preset ⭐ actif ni réglé à la main."""
-        return (time.time() - (inst.created_at or 0) < self.NEW_ALIGN_S
+        recree = int(self.ctx.db.meta_get(f"recree:{inst.id}") or 0)       # Bot 4.30.1 : compte recréé, date d'origine gardée
+        return (time.time() - max(inst.created_at or 0, recree) < self.NEW_ALIGN_S
                 and not self.ctx.db.meta_get(f"preset_ok:{inst.id}"))
 
     async def preset_for_new(self, iid: str, wait_s: float = 180.0, step_s: float = 10.0) -> str:

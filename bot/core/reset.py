@@ -20,7 +20,7 @@ from core.presets import EXPORT_NAME
 log = logging.getLogger(__name__)
 
 TABLES = ("instances", "balances", "events", "cycles", "closures500", "withdrawals", "versions", "deployments",
-          "incidents", "actions", "labo", "opt_runs", "backtests")
+          "incidents", "absences", "actions", "labo", "opt_runs", "backtests")
 # réglages du bot lui-même gardés (mises à jour, tableau de bord, compilation, serveurs mémorisés, sauvegarde GitHub)
 KEEP_META = ("installed_commit", "update_pending", "update_offered", "dash_msg_id", "dash_ids", "gh_err", "gh_token_exp",
              "gh_exp_alert", "compile_s", "autobuild_stamp", "build_notified", "servers_extra", "preset_conseille_v",

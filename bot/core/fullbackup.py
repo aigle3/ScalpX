@@ -144,6 +144,6 @@ def archive_missing(db, instances_dir: Path) -> list[str]:
     gone = []
     for inst in db.list():
         if not Path(inst.folder).is_dir() and not (Path(instances_dir) / inst.id).is_dir():
-            db.archive(inst.id)
+            db.archive(inst.id, sortie=False)
             gone.append(inst.id)
     return gone

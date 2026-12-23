@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -48,6 +49,8 @@ CREATE TABLE IF NOT EXISTS versions(
 CREATE TABLE IF NOT EXISTS deployments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, started_ts INTEGER, ended_ts INTEGER, from_version TEXT,
   to_version TEXT, status TEXT, targets TEXT, report TEXT, pending TEXT);
+CREATE TABLE IF NOT EXISTS absences(
+  iid TEXT, left_ts INTEGER, back_ts INTEGER);
 CREATE TABLE IF NOT EXISTS incidents(
   iid TEXT, ts INTEGER, kind TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS actions(
@@ -144,17 +147,28 @@ class Database:
 
     # ---- instances
     def add_instance(self, inst: Instance) -> None:
-        """Nouvelle instance. Si le même compte avait été supprimé (ligne ARCHIVE conservée avec son historique), on le réactive."""
+        """Nouvelle instance. Si le même compte avait été supprimé (ligne ARCHIVE conservée avec son historique), on le réactive.
+        Bot 4.30.1 : sa date d'ajout d'origine est gardée (rapport PDF) ; la date du retour va dans la méta « recree »."""
         old = self.get(inst.id)
         if old is not None and old.desired_state == ARCHIVE:
+            self.meta_set(f"avant_recreation:{inst.id}", json.dumps(asdict(old)))      # remise en place si la création échoue
             self._exec("UPDATE instances SET login=?, server=?, alias=?, folder=?, created_at=?, ea_version=?, desired_state=?, "
                        "archived_at=NULL, currency=? WHERE id=?",
-                       (inst.login, inst.server, inst.alias, inst.folder, inst.created_at, inst.ea_version,
-                        inst.desired_state, inst.currency, inst.id))
+                       (inst.login, inst.server, inst.alias, inst.folder, min(old.created_at, inst.created_at),
+                        inst.ea_version, inst.desired_state, inst.currency, inst.id))
+            self._exec("UPDATE absences SET back_ts=? WHERE iid=? AND back_ts IS NULL", (inst.created_at, inst.id))
+            self.meta_set(f"recree:{inst.id}", str(inst.created_at))
+            self.meta_set(f"preset_ok:{inst.id}", "")                                   # à réaligner sur le preset ⭐ actif
             return
+        self.meta_set(f"avant_recreation:{inst.id}", "")
+        # soldes déjà connus sans ligne (essai de création raté avant la 4.30.1) : le premier donne la date d'ajout d'origine
+        t = self._all("SELECT MIN(ts) AS t FROM balances WHERE iid=? AND ts<?", (inst.id, inst.created_at))[0]["t"]
+        if t is not None:
+            self.meta_set(f"recree:{inst.id}", str(inst.created_at))
+            self.meta_set(f"preset_ok:{inst.id}", "")
         self._exec("INSERT INTO instances(id,login,server,alias,folder,created_at,ea_version,desired_state,currency) "
                    "VALUES(?,?,?,?,?,?,?,?,?)",
-                   (inst.id, inst.login, inst.server, inst.alias, inst.folder, inst.created_at,
+                   (inst.id, inst.login, inst.server, inst.alias, inst.folder, inst.created_at if t is None else int(t),
                     inst.ea_version, inst.desired_state, inst.currency))
 
     def get(self, iid: str) -> Instance | None:
@@ -194,12 +208,66 @@ class Database:
     def set_currency(self, iid: str, cur: str) -> None:
         self._exec("UPDATE instances SET currency=? WHERE id=?", (cur, iid))
 
-    def archive(self, iid: str) -> None:
-        self._exec("UPDATE instances SET desired_state=?, archived_at=? WHERE id=?", (ARCHIVE, int(time.time()), iid))
+    def archive(self, iid: str, sortie: bool = True) -> None:
+        """sortie=False (Bot 4.30.1) : compte seulement absent de ce serveur après une restauration ; s'il est recréé, le
+        rapport PDF le suit sans interruption. Sinon (« Supprimer ») : son argent sort, puis revient s'il est recréé."""
+        now = int(time.time())
+        self._exec("UPDATE instances SET desired_state=?, archived_at=? WHERE id=?", (ARCHIVE, now, iid))
+        if sortie:
+            self._exec("INSERT INTO absences(iid,left_ts,back_ts) VALUES(?,?,NULL)", (iid, now))
 
     def delete_instance(self, iid: str) -> None:
-        """Suppression pure du registre (échec de création : aucune instance fantôme)."""
+        """Échec de création : aucune instance fantôme. Compte neuf : suppression pure du registre. Compte qui avait déjà un
+        historique (Bot 4.30.1) : la ligne ARCHIVE d'avant l'essai est remise, avec sa date d'ajout d'origine."""
+        try:
+            old = Instance(**json.loads(self.meta_get(f"avant_recreation:{iid}") or "null"))
+        except (TypeError, ValueError):
+            old = None
         self._exec("DELETE FROM instances WHERE id=?", (iid,))
+        if old is None:
+            return
+        back = int(self.meta_get(f"recree:{iid}") or 0)
+        self._exec("INSERT INTO instances(id,login,server,alias,folder,created_at,ea_version,desired_state,archived_at,currency) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (old.id, old.login, old.server, old.alias, old.folder, old.created_at, old.ea_version, ARCHIVE,
+                    old.archived_at, old.currency))
+        self._exec("UPDATE absences SET back_ts=NULL WHERE iid=? AND back_ts=?", (iid, back))
+
+    def absences(self, iid: str) -> list[tuple[int, int]]:
+        """Bot 4.30.1 : périodes terminées où le compte était supprimé du bot : [(départ, retour)]."""
+        return [(int(r["left_ts"]), int(r["back_ts"])) for r in self._all(
+            "SELECT left_ts, back_ts FROM absences WHERE iid=? AND back_ts IS NOT NULL ORDER BY left_ts", (iid,))]
+
+    def reparer_dates_ajout(self, now: float | None = None) -> int:
+        """Bot 4.30.1, une seule fois par base : avant, recréer un compte remplaçait sa date d'ajout. Elle est retrouvée par
+        son premier solde enregistré. Une suppression volontaire est reconnue au journal des actions (gardé 30 j) ; plus
+        ancienne, elle est supposée volontaire. Renvoie le nombre de dates corrigées."""
+        if self.meta_get("dates_ajout_reparees"):
+            return 0
+        now = int(now if now is not None else time.time())
+
+        def supprime(iid: str, lo: int, hi: int) -> int | None:
+            r = self._all("SELECT MAX(ts) AS t FROM actions WHERE iid=? AND ts>=? AND ts<=? AND text LIKE 'COMPTE supprimé%'",
+                          (iid, lo, hi))
+            return r[0]["t"]
+        n = 0
+        for inst in self.list(include_archived=True):
+            r = self._all("SELECT MIN(ts) AS t FROM balances WHERE iid=? AND ts<?", (inst.id, inst.created_at))
+            if r[0]["t"] is not None:
+                dernier = int(self.balances_last(inst.id, 0, inst.created_at)["ts"])
+                parti = supprime(inst.id, dernier - 120, inst.created_at)
+                if parti is None and inst.created_at < now - 30 * 86400:
+                    parti = dernier
+                if parti is not None:
+                    self._exec("INSERT INTO absences VALUES(?,?,?)", (inst.id, int(parti), inst.created_at))
+                self._exec("UPDATE instances SET created_at=? WHERE id=?", (int(r[0]["t"]), inst.id))
+                n += 1
+            if inst.desired_state == ARCHIVE and inst.archived_at and (
+                    inst.archived_at < now - 30 * 86400
+                    or supprime(inst.id, inst.archived_at - 120, inst.archived_at + 120) is not None):
+                self._exec("INSERT INTO absences VALUES(?,?,NULL)", (inst.id, inst.archived_at))
+        self.meta_set("dates_ajout_reparees", str(now))
+        return n
 
     # ---- historique
     def add_balance(self, iid: str, balance: float, equity: float, floating: float, cycle: int, etat: str,
