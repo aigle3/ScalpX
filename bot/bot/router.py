@@ -67,6 +67,10 @@ class Router:
         self.awaiting_token = ""                            # Bot 3.18.0 : clé de .env attendue (message texte), ex. BACKUP_TOKEN
         self.awaiting_bulk = False                          # Bot 3.20.0 : fichier de comptes attendu (📄)
         self.awaiting_pdf = ""                              # Bot 4.22.0 : saisie du 📄 rapport PDF : date | dep | ret | wal
+        self._bulk_failed = None                            # Bot 4.30.0 : échecs du dernier lot (« 🔄 Réessayer », mémoire seulement)
+        self._expo = None                                   # Bot 4.30.0 : alerte « déjà actif ailleurs » en cours : [message, heure, lignes]
+        self._expo_lock = asyncio.Lock()
+        ctx.creator.on_exposure = self.exposure_alert
         self._bulk = None                                   # lot de comptes en attente de confirmation (mots de passe en mémoire)
         self.remember_server = None                         # assistant : serveur mémorisé après une connexion réussie
         self._dep_sel: set[str] = set()
@@ -296,7 +300,7 @@ class Router:
         elif sub == "bkstop":                                   # Bot 4.14.2 : invite 📄 annulée
             self.awaiting_bulk = False
             await self._drop_bulk_prompt()
-        elif sub in ("bkgo", "bkno"):
+        elif sub in ("bkgo", "bkno", "bkre", "bkfo"):
             return await self._bulk_cb(sub, p)
         elif sub in ("unigo", "unino"):                         # Bot 3.18.3 : dernière confirmation (compte à rebours)
             return await self._uninstall_cb(sub, p)
@@ -721,6 +725,25 @@ class Router:
             dash.flash("🔑 Utilise le bouton Reconnecter pour lancer l'assistant.")
         await dash.refresh(force=True)
         return ""
+
+    async def exposure_alert(self, inst, pos: int, orders: int) -> None:
+        """Bot 4.30.0 : compte créé alors qu'il a déjà des positions / ordres : un message sonore, complété (sans nouvelle
+        notification) par les comptes suivants du même lot. Simple alerte : le robot démarre quand même."""
+        now = time.monotonic()
+        if self._expo is None or now - self._expo[1] > 3600 or len(self._expo[2]) >= 40:
+            self._expo = [0, now, []]
+        expo = self._expo
+        expo[1] = now
+        expo[2].append(f"• <b>{esc(inst.label)}</b> : {pos} position(s), {orders} ordre(s)")
+        text = ("⚠️ <b>Compte déjà actif ailleurs ?</b>\nPositions ou ordres déjà présents à la création :\n" + "\n".join(expo[2])
+                + "\n\nLe robot démarre quand même ici. Si ce compte tourne encore sur un autre serveur, arrête-le là-bas : deux "
+                "robots enverraient des ordres en double.")
+        self.ctx.db.add_incident(inst.id, "DEJA_ACTIF", f"{pos} position(s) et {orders} ordre(s) déjà présents à la création")
+        async with self._expo_lock:
+            if expo[0]:
+                await self.sender.edit(self.chat_id, expo[0], text, None)
+            else:
+                expo[0] = await self.sender.send(self.chat_id, text, None, False)
 
     async def _maint_off(self, inst) -> None:
         """Hors déploiement (déploiement interrompu, maintenance restée active) : l'EA reprend, le watchdog le surveille."""
@@ -1316,7 +1339,7 @@ class Router:
 
     # ------------------------------------------------------------------ 💾 presets centraux
     def _running(self) -> list:
-        return [i for i in self.ctx.db.list() if self.ctx.mgr.is_running(i)]
+        return self.ctx.ready()
 
     async def filters_alerts_off(self) -> None:
         """2.15.0, une seule fois par compte : coupe les alertes « filtres OK / séries suspendues » (n_filters), redondantes avec
@@ -1493,6 +1516,20 @@ class Router:
 
     async def _bulk_cb(self, sub: str, p: list[str]) -> str:
         from . import bulk
+        if sub in ("bkre", "bkfo"):                          # Bot 4.30.0 : 🔄 réessayer les échecs / 🗑 oublier
+            f = self._bulk_failed
+            if f is None or len(p) < 3 or p[2] != f.token or not f.failed():
+                return "Expiré : renvoie le fichier"
+            self._bulk_failed = None
+            if sub == "bkfo":
+                f.forget()
+                await self.sender.edit(self.chat_id, f.msg, bulk.progress_text(f, True) + "\n\n🗑 Mots de passe oubliés.", None)
+                return "Oublié"
+            b = bulk.retry_batch(f)
+            await self.sender.edit(self.chat_id, f.msg, bulk.progress_text(f, True), None)
+            b.msg = await self.sender.send(self.chat_id, f"🔄 <b>Nouvel essai</b> : {len(b.rows)} compte(s)…", None, False)
+            self._bulk_start(b, bulk.PARALLEL)
+            return "C'est reparti"
         b = self._bulk
         if sub == "bkno" or b is None or len(p) < 4 or p[2] != b.token or time.monotonic() - b.created_at > bulk.TTL_S:
             if b is not None:
@@ -1502,7 +1539,11 @@ class Router:
             self._bulk = None
             return "Annulé" if sub == "bkno" else "Expiré : renvoie le fichier"
         self._bulk = None
-        n = int(p[3]) if p[3].isdigit() else 2
+        self._bulk_start(b, int(p[3]) if p[3].isdigit() else 2)
+        return "C'est parti"
+
+    def _bulk_start(self, b, n: int) -> None:
+        from . import bulk
         mid = b.msg
         self.ctx.db.add_action("", "CRÉATION DE COMPTES EN LOT", True, f"{len(b.rows)} compte(s), {n} à la fois")
 
@@ -1514,9 +1555,28 @@ class Router:
 
         async def go() -> None:
             await bulk.run(b, n, create, self.preset_for_new, edit, self.remember_server)
+            k = len(b.failed())
+            if k:
+                if self._bulk_failed is not None:
+                    self._bulk_failed.forget()
+                self._bulk_failed = b
+                await self.sender.edit(self.chat_id, mid, bulk.progress_text(b, True) + "\n\n<i>Mots de passe des échecs gardés "
+                                       f"{bulk.RETRY_S // 60} min en mémoire seulement (jamais écrits).</i>",
+                                       [[(f"🔄 Réessayer les {k} échec(s)", f"d:bkre:{b.token}")],
+                                        [("🗑 Oublier les mots de passe", f"d:bkfo:{b.token}")]])
+                asyncio.get_running_loop().call_later(bulk.RETRY_S, lambda: self._bg(self._bulk_expire(b)))
             await self.dash.refresh(force=True)
         self._bg(go())
-        return "C'est parti"
+
+    async def _bulk_expire(self, b) -> None:
+        """Fin du délai : mots de passe oubliés, boutons retirés."""
+        from . import bulk
+        if self._bulk_failed is not b:
+            return                                            # déjà réessayé, oublié ou remplacé par un lot plus récent
+        self._bulk_failed = None
+        b.forget()
+        await self.sender.edit(self.chat_id, b.msg, bulk.progress_text(b, True) + "\n\n⌛ Mots de passe oubliés : renvoie le fichier "
+                               "pour réessayer.", None)
 
     async def set_secret(self, key: str, value: str) -> None:
         """Clé de .env reçue par message (déjà effacé de la conversation) : vérifiée, écrite, prise en compte tout de suite."""

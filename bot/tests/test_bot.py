@@ -2256,3 +2256,54 @@ async def test_weekend_fin_anticipee_sans_reenclenchement(svc):
     ctx.cfg.weekend.enabled = False                                        # mode coupé : jamais d'entrée
     await router.weekend_tick(_paris("2026-12-19 10:00"))
     assert not wk.active(ctx.db)
+
+
+# ---------------------------------------------------------------- Bot 4.30.0 : création en lot
+@pytest.mark.asyncio
+async def test_lot_bouton_reessayer_et_expiration(svc):
+    ctx, sender, dash, router, *_ = svc
+    from mt5.creator import CreateResult
+    calls = []
+
+    async def create(login, pw, server, alias, progress, exclusive=True):
+        calls.append((login, pw))
+        return CreateResult(False, "Délai de 300 s dépassé", "x")
+    ctx.creator.create = create
+    await router.bulk_received("5001:motdepasse1:Demo-Server 1\n")
+    b = router._bulk
+    await router.on_callback(f"d:bkgo:{b.token}:2")
+    assert await _until(lambda: router._bulk_failed is b and sender.msgs[b.msg][1])
+    text, kb = sender.msgs[b.msg]
+    assert "Réessayer les 1" in kb[0][0][0] and "motdepasse1" not in text
+    await router.on_callback(kb[0][0][1])
+    assert await _until(lambda: len(calls) == 2 and router._bulk_failed not in (None, b))
+    assert calls[1] == ("5001", "motdepasse1") and b.rows[0].password == "" and not sender.msgs[b.msg][1]
+    n = router._bulk_failed
+    assert "Expiré" in await router.on_callback(f"d:bkre:{b.token}", 7)           # ancien bouton : sans effet
+    await router._bulk_expire(n)
+    assert n.rows[0].password == "" and not sender.msgs[n.msg][1] and "oubliés" in sender.msgs[n.msg][0]
+    assert not any("motdepasse1" in str(m) for m in sender.msgs.values())
+
+
+@pytest.mark.asyncio
+async def test_comptes_deja_actifs_une_seule_alerte_sonore(svc):
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    ea.start()
+    orig = ctx.mgr.procs.on_launch
+
+    def on_launch(exe, ini):
+        orig(exe, ini)
+        ea.accounts[Path(exe).parent.name].update(positions=1, ordres=7)
+    ctx.mgr.procs.on_launch = on_launch
+    try:
+        await router.bulk_received("5002:motdepasse2:Demo-Server 1\n5003:motdepasse3:Demo-Server 1\n")
+        b = router._bulk
+        await router.on_callback(f"d:bkgo:{b.token}:2")
+        assert await _until(lambda: all(r.ok for r in b.rows))
+        alerts = [s for s in sender.sent if "déjà actif ailleurs" in s[1]]
+        assert len(alerts) == 1 and not alerts[0][3]                                # une seule notification, sonore
+        text = next(m[0] for m in sender.msgs.values() if "déjà actif ailleurs" in m[0])
+        assert text.count("1 position(s), 7 ordre(s)") == 2                         # complétée par le 2e compte
+        assert all(i.desired_state == DEMARRE and ctx.mgr.is_running(i) for i in ctx.db.list() if i.login in (5002, 5003))
+    finally:
+        await ea.stop()

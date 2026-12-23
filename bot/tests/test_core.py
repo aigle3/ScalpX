@@ -590,7 +590,7 @@ def test_fichier_reconnu_sans_bouton():
     assert ps.sniff_file(json.dumps({"presets": {"Martin": {}}}).encode()) == "presets"
     assert ps.sniff_file(gzip.compress(b"tar")) == "presets"
     assert ps.sniff_file(crypt.encrypt(b"x", crypt.new_key("motdepasse-1"))) == "presets"
-    assert ps.sniff_file(b"52030694:Mdp!123:RoboForex-Pro\n52030697;autre;RoboForex-Pro\n") == "comptes"
+    assert ps.sniff_file(b"10000001:Mdp!123:RoboForex-Pro\n10000002;autre;RoboForex-Pro\n") == "comptes"
     assert ps.sniff_file(b"bonjour") == "" and ps.sniff_file(b"") == "" and ps.sniff_file(b"\xff\xd8\xff\xe0jpeg") == ""
 
 

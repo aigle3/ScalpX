@@ -68,6 +68,7 @@ Légende : ☐ à faire · OK / KO à noter à la main.
 | E6 | BASE inchangé | Avant/après création : `.venv/bin/python -c "from mt5.base import tree_hash; print(tree_hash('/home/scalpx/mt5/BASE'))"` (ne pas lancer MT5 depuis BASE) | Empreintes identiques | Console | ☐ |
 | E7 | Relance sans /config | **Redémarrer** depuis la fiche compte | Reconnexion automatique, un seul graphique EA | `statut.connecte = true`, `nb_graphiques_ea = 1` | ☐ |
 | E8 | Mot de passe introuvable | `grep -rF "<mot de passe>" ~/scalpx/bot/data` et dans l'historique Telegram du bot | Aucune occurrence (logs, SQLite) | Console | ☐ |
+| E9 | Compte déjà actif ailleurs | Démo avec une position ouverte depuis un autre terminal, puis créer ce compte | ⚠️ alerte sonore avec le nombre de positions et d'ordres ; le robot démarre normalement | Telegram, journal MT5 (« synchronized with ») | ☐ |
 
 ## F. Pilotage des terminaux
 

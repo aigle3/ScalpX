@@ -128,7 +128,7 @@ class Dashboard:
                 return pui.render_one(self.store, self.screen[1], self.preset_check, self._flash_text())
             return pui.render_list(self.store, self.preset_check, now, self._flash_text())
         if kind == "psn":
-            insts = [i for i in self.ctx.db.list() if self.ctx.mgr.is_running(i)]
+            insts = self.ctx.ready()
             return pui.render_source(insts, self.screen[1] if len(self.screen) > 1 else "", self._flash_text())
         if kind == "sys":
             from core import update as upd

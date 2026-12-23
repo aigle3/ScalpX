@@ -45,5 +45,38 @@ def test_creation_en_parallele_limitee_puis_mots_de_passe_oublies():
 
     asyncio.run(bulk.run(b, 2, create, after_ok, edit, tick_s=0.001))
     assert peak[0] == 2 and sorted(seen) == [f"pw{i}" for i in range(5)]
-    assert all(r.password == "" for r in b.rows)
+    assert [r.login for r in b.rows if r.password] == ["1003"]                   # Bot 4.30.0 : l'échec seul reste réessayable
     assert "4 connecté(s), 1 échec(s)" in texts[-1] and "preset" in texts[-1] and not any("pw" in t for t in texts)
+
+
+def test_echecs_gardes_en_memoire_puis_nouvel_essai():
+    """Bot 4.30.0 : seuls les échecs gardent leur mot de passe (mémoire), repris dans un nouveau lot, puis oubliés."""
+    rows, _ = bulk.parse("1001:pwA:Srv\n1002:pwB:Srv\n1003:pwC:Srv\n")
+    b = bulk.new_batch(rows, [], lambda iid: False)
+    texts = []
+
+    async def create(login, pw, server, progress):
+        if login == "1003":
+            return NS(ok=True, iid="x", message="", positions=1, orders=7, timing="60 s avant connexion")
+        return NS(ok=login == "1001", iid=login, message="Délai de 300 s dépassé", timing="")
+
+    async def after_ok(iid):
+        return ""
+
+    async def edit(t):
+        texts.append(t)
+
+    asyncio.run(bulk.run(b, 2, create, after_ok, edit, tick_s=0.001))
+    assert [r.password for r in b.rows] == ["", "pwB", ""] and "pwB" not in repr(b) + texts[-1]
+    assert "2 connecté(s), 1 échec(s)" in texts[-1] and "avait déjà 1 position(s), 7 ordre(s)" in texts[-1] and "60 s avant connexion" in texts[-1]
+    n = bulk.retry_batch(b)
+    assert [(r.login, r.password) for r in n.rows] == [("1002", "pwB")] and n.token != b.token
+    assert b.failed() == [] and all(not r.password for r in b.rows)
+
+
+def test_suivi_jamais_plus_long_qu_un_message_telegram():
+    rows, _ = bulk.parse("\n".join(f"{10000000 + i}:p:RoboForex-Pro" for i in range(60)))
+    b = bulk.new_batch(rows, [], lambda iid: False)
+    for r in b.rows:
+        r.ok, r.state = False, "❌ " + "x" * 190
+    assert len(bulk.progress_text(b, True)) < 4096

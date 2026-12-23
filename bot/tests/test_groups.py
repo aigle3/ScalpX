@@ -201,8 +201,7 @@ def test_repartition_processeurs_equilibree_et_stable():
     from types import SimpleNamespace as NS
     from collections import Counter
     from mt5.procs import pin_plan
-    insts = [NS(id=f"{n}_X", login=n) for n in (52040335, 37344723, 52030694, 52030697, 52030842, 52031042, 52033030,
-                                                 52034237, 52034926, 52036631, 52037679, 52039799)]
+    insts = [NS(id=f"{n}_X", login=n) for n in range(10000001, 10000013)]
     plan = pin_plan(insts, ncpu=4)
     assert sorted(Counter(plan.values()).values()) == [3, 3, 3, 3]
     assert pin_plan(list(reversed(insts)), ncpu=4) == plan                         # ordre de la base sans effet

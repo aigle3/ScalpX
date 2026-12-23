@@ -2,9 +2,10 @@
 
 Une ligne par compte : `numéro:mot de passe:serveur` (lignes vides et « # » ignorées ; le mot de passe peut contenir
 des « : » : numéro = 1er champ, serveur = dernier). Le fichier est effacé de la conversation dès réception ; les mots
-de passe restent en mémoire le temps de la création puis sont oubliés (seul MT5 les mémorise, comme avec ➕).
+de passe restent en mémoire le temps de la création puis sont oubliés (seul MT5 les mémorise, comme avec ➕). Bot 4.30.0 :
+ceux des échecs restent en mémoire (jamais écrits) RETRY_S de plus, pour « 🔄 Réessayer les échecs » sans renvoyer le fichier.
 Créations 2 par 2 ; chaque compte : copie de BASE, lancement, connexion — refusé
-(mauvais mot de passe / serveur) au bout de ~40 s, abandonné sans signe de l'EA au bout de create_timeout_s : aucune
+(mauvais mot de passe / serveur) au bout de ~40 s, abandonné sans signe de l'EA au bout de create_timeout_s (create_max_s si MT5 progresse encore) : aucune
 création n'attend indéfiniment. Preset par défaut (⭐ actif) appliqué à chaque compte créé.
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ log = logging.getLogger(__name__)
 
 MAX_LINES = 100
 TTL_S = 600                                   # récapitulatif non confirmé : mots de passe oubliés après 10 min
+RETRY_S = 1800                                # échecs : mots de passe gardés 30 min en mémoire
 PARALLEL = 2                                  # créations 2 par 2
 
 
@@ -32,6 +34,7 @@ class Row:
     line: int
     state: str = "⏸ en attente"
     ok: bool | None = None
+    timing: str = ""
 
 
 def parse(text: str) -> tuple[list[Row], list[str]]:
@@ -81,6 +84,17 @@ class Batch:
         for r in self.rows:
             r.password = ""
 
+    def failed(self) -> list[Row]:
+        """Échecs qu'on peut encore réessayer (mot de passe toujours en mémoire)."""
+        return [r for r in self.rows if r.ok is False and r.password]
+
+
+def retry_batch(b: Batch) -> Batch:
+    """Nouveau lot avec les seuls échecs ; l'ancien oublie tout."""
+    rows = [Row(r.login, r.password, r.server, r.line) for r in b.failed()]
+    b.forget()
+    return Batch(secrets.token_hex(4), rows, [], [])
+
 
 def new_batch(rows: list[Row], errors: list[str], exists) -> Batch:
     """Comptes déjà présents sur ce serveur : retirés (signalés)."""
@@ -115,7 +129,14 @@ def progress_text(b: Batch, done: bool) -> str:
     ko = sum(1 for r in b.rows if r.ok is False)
     head = (f"{'✅' if not ko else '⚠️'} <b>Création terminée</b> : {ok} connecté(s), {ko} échec(s)" if done else
             f"⏳ <b>Création des comptes</b> : {ok + ko}/{len(b.rows)}")
-    return head + "\n" + "\n".join(f"• <code>{esc(r.login)}</code> @ {esc(r.server)} : {esc(r.state)}" for r in b.rows[:60])
+    slow = max((r for r in b.rows if r.timing), key=lambda r: int(r.timing.split(" ", 1)[0]), default=None) if done else None
+    tail = f"\n⏱ Connexion MT5 la plus lente : {esc(slow.timing)}" if slow else ""
+    for width in (200, 110, 60, 30, 15):                             # Telegram : 4096 caractères au plus
+        txt = head + "\n" + "\n".join(f"• <code>{esc(r.login)}</code> @ {esc(r.server)} : {esc(r.state[:width])}"
+                                      for r in b.rows[:60]) + tail
+        if len(txt) <= 3700:
+            break
+    return txt
 
 
 async def run(b: Batch, parallel: int, create, after_ok, edit, remember_server=None, tick_s: float = 3.0) -> None:
@@ -131,24 +152,25 @@ async def run(b: Batch, parallel: int, create, after_ok, edit, remember_server=N
                 dirty.set()
             r.state = "📁 démarrage…"
             dirty.set()
-            pw, r.password = r.password, ""                     # oublié dès qu'il est transmis
             try:
-                res = await create(r.login, pw, r.server, progress)
+                res = await create(r.login, r.password, r.server, progress)
             except Exception as exc:                             # jamais le mot de passe dans un message
                 log.exception("création en lot %s", r.login)
                 r.ok, r.state = False, f"❌ erreur : {type(exc).__name__}"
                 dirty.set()
                 return
-            finally:
-                del pw
+            r.timing = getattr(res, "timing", "")
             if res.ok:
+                r.password = ""                                  # oublié dès que le compte est connecté
                 r.ok = True
                 extra = ""
                 try:
                     extra = await after_ok(res.iid)
                 except Exception:
                     log.exception("preset du compte %s", res.iid)
-                r.state = "✅ connecté" + (f" · {extra.strip()}" if extra else "")
+                pos, orders = getattr(res, "positions", 0), getattr(res, "orders", 0)
+                seen = f" · ⚠️ avait déjà {pos} position(s), {orders} ordre(s)" if pos or orders else ""
+                r.state = "✅ connecté" + seen + (f" · {extra.strip()}" if extra else "")
                 if remember_server:
                     remember_server(r.server)
             else:
@@ -172,5 +194,6 @@ async def run(b: Batch, parallel: int, create, after_ok, edit, remember_server=N
         await asyncio.gather(*tasks)
     finally:
         ref.cancel()
-        b.forget()
+        if not all(t.done() and not t.cancelled() for t in tasks):   # lot interrompu : rien n'est gardé
+            b.forget()
     await edit(progress_text(b, True))

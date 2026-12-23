@@ -65,6 +65,9 @@ class FakeEA:
         self._args: list = []
         self.charts = 1
         self.currency = "EUR"
+        self.clock = time.monotonic                        # horloge simulée possible (tests de création)
+        self.boot: list[float] = []                        # Bot 4.30.0 : silence de l'EA après chaque lancement (s), dans l'ordre
+        self.ready_at: dict[str, float] = {}
         procs.on_launch = self._on_launch
 
     def _iid_of(self, exe: Path) -> str:
@@ -75,6 +78,7 @@ class FakeEA:
         acc = self.accounts.setdefault(iid, {"etat": "ACTIF", "cycle": 0, "solde": 130.0, "positions": 0,
                                              "maintenance": False, "phase500": False, "connecte": True})
         acc["maintenance"] = False                         # non persisté
+        self.ready_at[iid] = self.clock() + (self.boot.pop(0) if self.boot else 0.0)
         if ini is not None and Path(ini).name == "scalpx_start.ini":          # .ini de création (avec identifiants)
             self.ini_seen.append(Path(ini).read_text())
             acc["connecte"] = self.password_ok
@@ -88,7 +92,7 @@ class FakeEA:
                 "solde": acc["solde"], "equity": acc["solde"], "solde_plus_flottant_ea": acc["solde"],
                 "positions": acc["positions"], "etat": acc["etat"], "cycle": acc["cycle"],
                 "phase_cloture500": acc["phase500"], "maintenance": acc["maintenance"],
-                "connecte": acc["connecte"], "algo_terminal": True, "algo_ea": True, "version": acc["version"],
+                "ordres": acc.get("ordres", 0), "connecte": acc["connecte"], "algo_terminal": True, "algo_ea": True, "version": acc["version"],
                 "nb_graphiques_ea": self.charts, "seuil_arret": 500, "seuil_reprise": 125,
                 "ts": int(time.time())}
 
@@ -96,7 +100,7 @@ class FakeEA:
         while True:
             for iid, acc in list(self.accounts.items()):
                 exe = Path(self.cfg.paths.instances) / iid / self.cfg.mt5.terminal_exe
-                if norm_path(exe) not in self.procs.running or acc.get("crash"):
+                if norm_path(exe) not in self.procs.running or acc.get("crash") or self.clock() < self.ready_at.get(iid, 0):
                     continue
                 atomic_write(self.common / f"statut_{iid}.json", json.dumps(self.statut_for(iid, acc)))
                 for p in sorted(self.common.glob(f"cmd_{iid}_*.json")):
@@ -199,7 +203,7 @@ def cfg(tmp_path: Path) -> Config:
                     common_files=common, data=tmp_path / "data"),
         mt5=MT5(servers=["Demo-Server 1", "Live-Server"], default_server="Demo-Server 1"),
         timing=Timing(heartbeat_stale_s=5, create_timeout_s=5, stop_wait_s=1, launch_stagger_s=0, ack_timeout_s=2,
-                      close500_wait_max_s=2, maintenance_wait_s=2, verify_deploy_s=4, wait_online_limit_s=4),
+                      close500_wait_max_s=2, maintenance_wait_s=2, verify_deploy_s=4, wait_online_limit_s=4, create_progress_s=0),
         alerts=Alerts(min_disk_gb=0.0),
     )
 

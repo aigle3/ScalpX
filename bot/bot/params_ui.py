@@ -187,7 +187,7 @@ class ParamsUI:
         head = esc(shown) if shown else f"{esc(p[1])} = {esc(display_of(p, value))}"
         if self.store.active != inst.name:
             return f"✅ {head} (preset enregistré ; 📤 Appliquer pour l'envoyer aux robots)"
-        members = [i for i in self.ctx.db.list() if self.ctx.mgr.is_running(i)]
+        members = self.ctx.ready()
         if not members:
             return f"✅ {head} (preset enregistré ; aucun robot lancé)"
         res = await asyncio.gather(*[send_cmd(self.ctx, m, "SET", [p[0], value]) for m in members])

@@ -124,7 +124,7 @@ flowchart TD
 | Je veux… | Dans Telegram |
 |---|---|
 | Ajouter un compte | 👥 Comptes → ➕ Nouveau compte (numéro, mot de passe, serveur) |
-| Ajouter plusieurs comptes d'un coup | 👥 Comptes → 📄 Ajouter des comptes (fichier) : texte, une ligne `numéro:mot de passe:serveur` par compte (créés 2 par 2) |
+| Ajouter plusieurs comptes d'un coup | 👥 Comptes → 📄 Ajouter des comptes (fichier) : texte, une ligne `numéro:mot de passe:serveur` par compte (créés 2 par 2) ; 🔄 Réessayer les échecs sans renvoyer le fichier ; ⚠️ alerte si un compte a déjà des positions ou des ordres (peut-être actif sur un autre serveur) |
 | Appliquer mes réglages | ⚡ Actions → 💾 Presets → choisir le preset → 📤 Appliquer à tous les robots |
 | Importer / exporter des presets | 💾 Presets → 📥 Importer (fichier ou texte) / 📤 Tout exporter ; un seul : 📤 Exporter (fichier) |
 | Utiliser un autre courtier que RoboForex | 👥 Comptes → 🏦 Courtiers → ➕ : un nom de serveur (ex. `Exness-MT5Real8`) puis le lien « Télécharger pour PC » de son site |

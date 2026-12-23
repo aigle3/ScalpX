@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -45,6 +47,9 @@ class MT5(BaseModel):
 class Timing(BaseModel):
     heartbeat_stale_s: int = 30            # au-delà : heartbeat considéré ancien (🟠)
     create_timeout_s: int = 300           # Bot 3.6.2 : 5 min (VPS chargé : le terminal met plus de 2 min à charger l'EA)
+    create_max_s: int = 600                # Bot 4.30.0 : délai prolongé jusque-là tant que MT5 progresse encore (plafond absolu)
+    create_progress_s: int = 90            # … « progresse » = journal, Bases/ ou accounts.dat changés depuis moins de … s
+    create_dead_s: int = 30                # création : terminal fermé depuis ce délai → échec tout de suite
     refused_s: int = 40                    # création : compte vu « non connecté » pendant ce délai → identifiants refusés
     stop_wait_s: int = 30                  # attente après FERMER_TERMINAL avant kill
     kill_after_s: int = 10                 # Bot 3.12.0 : arrêt forcé au bout de ce délai si le terminal n'est pas fermé (remplace stop_wait_s ; 0 = stop_wait_s)
@@ -194,6 +199,34 @@ def parse_env(text: str) -> dict[str, str]:
             v = v[1:-1]
         out[k.strip()] = v
     return out
+
+
+TIMEOUT_MARK = "Bot 4.30.0"
+_OLD_TIMEOUT = re.compile(rb"(?m)^([ \t]*create_timeout_s[ \t]*=[ \t]*)120(?=[ \t]*(?:#|\r?$))([^\r\n]*)")
+
+
+def migrate_config(config_path: Path) -> str:
+    """Bot 4.30.0 : config.toml n'est jamais recopié par les mises à jour ; l'ancien défaut livré `create_timeout_s = 120`
+    (trop court : l'EA met jusqu'à 2 min à charger) passe à 300, une seule fois. Toute autre valeur, et un 120 remis ensuite à
+    la main (la ligne porte alors la marque), sont respectés. Renvoie '' (rien à faire), 'ok' ou 'memoire' (non inscriptible)."""
+    p = Path(config_path)
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return ""
+    m = _OLD_TIMEOUT.search(raw)
+    if m is None or TIMEOUT_MARK.encode() in m.group(2):
+        return ""
+    note = f"    # 300 depuis {TIMEOUT_MARK} (avant : 120, trop court)".encode()
+    new = raw[:m.start()] + m.group(1) + b"300" + note + raw[m.end():]
+    tmp = p.with_name(p.name + ".tmp")
+    try:
+        tmp.write_bytes(new)
+        shutil.copymode(p, tmp)
+        os.replace(tmp, p)
+    except OSError:
+        return "memoire"
+    return "ok"
 
 
 def load_config(config_path: Path, env_path: Path | None = None) -> Config:

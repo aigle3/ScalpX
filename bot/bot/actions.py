@@ -15,7 +15,7 @@ from mt5.creator import InstanceCreator
 from mt5.deploy import DeployManager
 from mt5.manager import InstanceManager
 from mt5.watchdog import Watchdog
-from storage.db import ARRETE, DEMARRE, Database, Instance
+from storage.db import ARRETE, DEMARRE, EN_CREATION, Database, Instance
 
 # Menu « commandes EA » de la fiche compte
 CARD_CMDS = [("📌 Positions", "POSITIONS"), ("⚙️ Params", "PARAMS"), ("🧪 Filtres", "FILTRES"), ("🛡 Risque", "RISQUE"),
@@ -25,6 +25,11 @@ CARD_CMDS = [("📌 Positions", "POSITIONS"), ("⚙️ Params", "PARAMS"), ("�
 # Consultations : jamais écrites dans le journal des actions (qui ne garde que ce qui change quelque chose)
 READ_ONLY_CMDS = {"POSITIONS", "PARAMS", "FILTRES", "RISQUE", "NEWS", "JOURNAL", "RAPPORT", "CAPTURE", "COURBE", "STATUT",
                   "PING", "PRESETS"}
+
+
+def ready(ctx) -> list[Instance]:
+    """Bot 4.30.0 : comptes lancés à qui on peut envoyer des réglages : pas ceux en cours de création (EA absent ou en contrôle)."""
+    return [i for i in ctx.db.list() if getattr(i, "desired_state", "") != EN_CREATION and ctx.mgr.is_running(i)]
 
 
 @dataclass
@@ -39,6 +44,9 @@ class Ctx:
     watchdog: Watchdog
     started_at: float = field(default_factory=time.time)
 
+    def ready(self) -> list[Instance]:
+        return ready(self)
+
     def views(self) -> list[AccountView]:
         return snapshot(self.cfg, self.db, self.status, self.mgr.is_running, self.mgr.folder_ok,
                         basemod.read_version(self.cfg.paths.base))
@@ -51,7 +59,7 @@ def target(ctx: "Ctx", iid: str):
     """Compte du registre, ou groupe « tous les comptes » (terminaux lancés) pour ALL_ID ; None si introuvable/vide."""
     from .ui import ALL_ID, Group
     if iid == ALL_ID:
-        members = [i for i in ctx.db.list() if ctx.mgr.is_running(i)]
+        members = ctx.ready()
         return Group(members) if members else None
     return ctx.db.get(iid)
 
@@ -74,6 +82,9 @@ def journal(ctx: Ctx, inst: Instance, text: str, ok: bool, result: str = "") -> 
 
 
 async def action_start(ctx: Ctx, inst: Instance) -> str:
+    cur = ctx.db.get(inst.id)
+    if cur is not None and cur.desired_state == EN_CREATION:
+        return "⏳ Création de ce compte en cours : il démarrera tout seul."
     ctx.db.meta_set("park:" + inst.id, "")                  # Bot 4.15.0 : une décision manuelle remplace le garage (seuil ou capital)
     if not ctx.mgr.folder_ok(inst):
         journal(ctx, inst, "TERMINAL lancer", False, "dossier introuvable")

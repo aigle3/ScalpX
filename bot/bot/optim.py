@@ -260,7 +260,7 @@ class Optimizer:
             return
         self.base_preset()
         ref = work
-        running = [i for i in self.ctx.db.list() if self.ctx.mgr.is_running(i)]   # comptes où appliquer Martin
+        running = act.ready(self.ctx)   # comptes où appliquer Martin
         self.note(f"réglages de départ : preset ⭐ {work} ({len(params)} réglages)")
         vs: list[optim.Variant] = []
         safety = self.safety_next
@@ -530,7 +530,7 @@ class Optimizer:
             return "⏳ Optimisation en cours : réessaie quand elle est finie."
         base = {k: v for k, v in self.base_preset().items()
                 if k not in self.NEVER_RESET and not k.startswith("ct_") and k in ps.BY_KEY}
-        running = [i for i in self.ctx.db.list() if self.ctx.mgr.is_running(i)]
+        running = act.ready(self.ctx)
         store = self.r.dash.store
         work = self.work_preset()
         cur = dict(store.presets.get(work, {})) if work else {}   # Bot 3.5.0 : Martin fait foi
@@ -575,7 +575,7 @@ class Optimizer:
             applied = {}
         if not applied:
             return "Rien à annuler."
-        running = [i for i in self.ctx.db.list() if self.ctx.mgr.is_running(i)]
+        running = act.ready(self.ctx)
         done = []
         for key, (old, new) in applied.items():
             n = await self._apply(running, key, old)

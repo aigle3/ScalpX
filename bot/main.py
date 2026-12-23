@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from core.commands import CommandQueue            # noqa: E402
-from core.config import Config, load_config        # noqa: E402
+from core.config import Config, load_config, migrate_config        # noqa: E402
 from core.status import StatusReader               # noqa: E402
 from mt5.creator import InstanceCreator            # noqa: E402
 from mt5.deploy import DeployManager               # noqa: E402
@@ -235,13 +235,18 @@ def main() -> int:
     for a in sys.argv[1:]:
         if a.startswith("--config="):
             cfg_path = Path(a.split("=", 1)[1])
+    moved = migrate_config(cfg_path)                           # Bot 4.30.0 : create_timeout_s 120 (ancien défaut) → 300
     cfg = load_config(cfg_path)
+    if moved == "memoire":
+        cfg.timing.create_timeout_s = 300
     cfg.paths.data = (cfg.paths.data if cfg.paths.data.is_absolute() else ROOT / cfg.paths.data)
     if "--check" in sys.argv:                                  # vérification de l'installation (sans démarrer le bot)
         return check_install(cfg)
     setup_logging(cfg, console)
     log = logging.getLogger("main")
     log.info("démarrage du processus (pid %d)", os.getpid())
+    if moved:
+        log.info("config.toml : create_timeout_s 120 → 300 (%s)", "enregistré" if moved == "ok" else "fichier non modifiable : en mémoire")
     from core import run_state                                  # Bot 4.28.0 : cause de l'arrêt précédent (dite dans Telegram)
     prev = run_state.demarrage(cfg.paths.data)
     if prev:
