@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 class InstanceManager:
     def __init__(self, cfg: Config, db: Database, procs: ProcessAPI, status: StatusReader, cmdq: CommandQueue) -> None:
         self.cfg, self.db, self.procs, self.status, self.cmdq = cfg, db, procs, status, cmdq
+        self.launched_at: dict[str, float] = {}   # Bot 4.32.0 : heure du dernier lancement (surveillance : chargement en cours)
         self.meter = None                 # Bot 4.31.0 : mesure des démarrages (LaunchMeter), posée par main.py
 
     # ---- chemins
@@ -62,6 +63,7 @@ class InstanceManager:
             ini = write_run_ini(Path(inst.folder), build_run_ini(inst.login, inst.server, self.cfg.mt5.ea_name, self.cfg.mt5.set_name,
                                                                  self.cfg.mt5.symbol, self.cfg.mt5.period, self.cfg.mt5.profile,
                                                                  self.cfg.mt5.max_bars))
+        self.launched_at[inst.id] = time.time()
         self._measure(inst)
         return self.procs.launch(self.exe(inst), ini)
 
@@ -118,6 +120,10 @@ class InstanceManager:
             return "deja_arrete"
         if not force and not await self.wait_close500(inst):
             return "attente_cloture"
+        log.info("terminal %s : arrêt %s (lancé il y a %s)", inst.id, "forcé" if force else "demandé",
+                 f"{int(time.time() - self.launched_at[inst.id])} s" if inst.id in self.launched_at else "?")
+        if self.meter is not None:
+            self.meter.cancel(inst.id)                        # Bot 4.32.0 : arrêté avant la connexion : sa mesure s'arrête aussi
         self.db.meta_set(f"closing_{inst.id}", str(int(time.time())))   # fermeture voulue : « 🔌 arrêté » expliqué ainsi
         if not force:
             self.cmdq.send(inst.id, "FERMER_TERMINAL")

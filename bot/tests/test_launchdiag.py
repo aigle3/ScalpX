@@ -100,3 +100,23 @@ def test_fichier_de_mesures_abime_ou_plus_recent(tmp_path):
     assert LaunchMeter(p, tmp_path).since(0) == []
     p.write_text(json.dumps({"lancements": [{"iid": "1_X", "ts": 5, "champ_futur": 1}, "n'importe quoi", {"ts": 1}]}))
     assert [r.iid for r in LaunchMeter(p, tmp_path).since(0)] == ["1_X"]
+
+
+def test_mesure_arretee_quand_le_terminal_est_arrete_ou_relance(tmp_path):
+    """Bot 4.32.0 : avant, la mesure continuait 600 s et suivait le lancement suivant."""
+    m = LaunchMeter(tmp_path / "d.json", tmp_path / "common", period_s=0.05)
+    p, = _busy()
+    try:
+        t1 = m.start("1_X", tmp_path, lambda: p.pid)
+        time.sleep(0.4)
+        t2 = m.start("1_X", tmp_path, lambda: p.pid)                          # relancé : la 1re mesure se termine
+        t1.join(5)
+        assert not t1.is_alive() and t2.is_alive()
+        time.sleep(0.2)
+        m.cancel("1_X")
+        t2.join(5)
+    finally:
+        p.kill()
+    a, b = m.since(0)
+    assert a.stopped and b.stopped and not a.ok and a.waits
+    assert "arrêté avant la connexion" in ld.report([a])

@@ -2325,6 +2325,9 @@ async def test_compte_rendu_des_demarrages(svc):
             self.rows = [Launch(iid, int(time.time()), total_s=42, ok=True)]
             raise OSError("mesure en panne")
 
+        def cancel(self, iid):
+            pass
+
         def active(self):
             return 0
 
@@ -2380,3 +2383,25 @@ async def test_mise_a_jour_proposee_malgre_un_commit_installe_faux(svc, tmp_path
     monkeypatch.setattr(gh, "http_get", http)
     await router.check_updates_now()
     assert "Mise à jour ScalpX disponible" in sender.sent[-1][1] and "3.0.0" in sender.sent[-1][1]
+
+
+@pytest.mark.asyncio
+async def test_terminal_attache_a_un_coeur_seulement_une_fois_l_ea_charge(svc, monkeypatch):
+    """Bot 4.32.0 : un terminal qui démarre garde tous les cœurs ; la répartition des autres ne bouge pas."""
+    from types import SimpleNamespace as NS
+    import mt5.procs as procs
+    from bot import app
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    st = ctx_stack(svc)
+    a, b = seed(st, 91, "Demo-Server 1"), seed(st, 92, "Demo-Server 1")
+    seen = []
+    monkeypatch.setattr(procs, "PsutilProcesses", type(ctx.mgr.procs))
+    monkeypatch.setattr(procs, "pin_terminals", lambda p, targets: seen.append(targets) or 0)
+    monkeypatch.setattr(app, "svc", lambda c: NS(ctx=ctx))
+    ctx.status.remove(b.id)
+    write_statut(ctx, a.id)
+    await app.j_pin(None)
+    write_statut(ctx, b.id)
+    await app.j_pin(None)
+    ka, kb = (procs.norm_path(ctx.mgr.exe(i)) for i in (a, b))
+    assert set(seen[0]) == {ka} and set(seen[1]) == {ka, kb} and seen[0][ka] == seen[1][ka]

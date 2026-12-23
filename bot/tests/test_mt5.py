@@ -250,13 +250,16 @@ async def test_watchdog_terminal_muet_alerte(stack):
     inst = seed(stack)
     al = Alerts()
     wd = Watchdog(cfg, db, mgr, status, al)
-    wd._muet_since[inst.id] = time.time() - 300                       # muet depuis 5 min, statut absent
+    wd._muet_since[inst.id] = time.time() - 300                       # 5 min sans signe de l'EA : il charge encore, normal
+    await wd.tick()
+    assert not al.items
+    wd._muet_since[inst.id] = time.time() - 700
     await wd.tick()
     assert any(k == "MUET" for _, k, _, _ in al.items)
 
 
 @pytest.mark.asyncio
-async def test_watchdog_muet_relance_forcee_puis_limite(stack):
+async def test_watchdog_muet_relance_forcee_puis_limite(stack, monkeypatch):
     cfg, db, procs, status, cmdq, mgr, ea = stack
     inst = seed(stack)
     al = Alerts()
@@ -264,16 +267,38 @@ async def test_watchdog_muet_relance_forcee_puis_limite(stack):
     wd._muet_since[inst.id] = time.time() - 100                       # muet depuis 100 s : alerte pas encore, relance non plus
     await wd.tick()
     assert procs.kills == 0 and not any(k in ("MUET", "RELANCE") for _, k, _, _ in al.items)
+    from core.models import Statut
+    monkeypatch.setattr(status, "read", lambda iid: Statut(id=iid, ts=int(time.time()) - 400))   # l'EA avait chargé puis s'est tu
     for n in range(1, 4):                                              # muet depuis 6 min : terminal tué puis relancé
         wd._muet_since[inst.id] = time.time() - 360
+        mgr.launched_at.clear()
         await wd.tick()
         assert procs.kills == n and mgr.is_running(inst)
         assert db.get(inst.id).desired_state == DEMARRE
     assert [k for _, k, _, _ in al.items].count("RELANCE") == 3
+    mgr.launched_at.clear()
     wd._muet_since[inst.id] = time.time() - 360
     await wd.tick(); await wd.tick()                                   # 4e : limite de 3 relances par heure
     assert procs.kills == 3
     assert [k for _, k, _, _ in al.items].count("LIMITE") == 1         # signalée une seule fois
+
+
+@pytest.mark.asyncio
+async def test_watchdog_ne_tue_pas_un_terminal_qui_charge(stack):
+    """Bot 4.32.0 : EA jamais vu depuis le lancement → relance à 900 s, pas à 300 ; un redémarrage à la main repart de zéro."""
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    inst = seed(stack)
+    wd = Watchdog(cfg, db, mgr, status, Alerts())
+    wd._muet_since[inst.id] = time.time() - 600
+    await wd.tick()
+    assert procs.kills == 0
+    wd._muet_since[inst.id] = time.time() - 2000
+    mgr.launched_at[inst.id] = time.time() - 20                        # relancé il y a 20 s entre deux passages
+    await wd.tick()
+    assert procs.kills == 0
+    mgr.launched_at[inst.id] = wd._muet_since[inst.id] = time.time() - 910
+    await wd.tick()
+    assert procs.kills == 1 and time.time() - mgr.launched_at[inst.id] < 5
 
 
 @pytest.mark.asyncio

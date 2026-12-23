@@ -97,6 +97,8 @@ class Watchdog:
         if self.can_restart(inst.id, now):
             self._restarts[inst.id].append(now)
             n = len(self._restarts[inst.id])
+            log.warning("%s : aucun prix depuis %d s : relance (%d/%d cette heure)", inst.label, int(age), n,
+                        self.cfg.timing.restarts_per_hour)
             # Bot 4.14.6 : arrêt PROPRE (FERMER_TERMINAL, arrêt forcé seulement après 10 s) : l'EA répond encore ; le diagnostic
             # du 24/11 soupçonne les arrêts forcés à répétition d'un terminal relancé seul dans le Wine partagé
             await self.mgr.restart(inst, force=False)
@@ -121,15 +123,19 @@ class Watchdog:
             return ""
         return ("\n\n🩺 Journal avant relance (à me transmettre tel quel)\n" + t) if t else ""   # texte brut : l'alerte est échappée
 
-    async def _unfreeze(self, inst, muet_for: float, now: float) -> None:
+    async def _unfreeze(self, inst, muet_for: float, now: float, loading: bool = False) -> None:
         """Terminal vivant mais EA muet depuis `muet_restart_s` : arrêt forcé puis relance (même limite de relances par heure
         que le cas « processus disparu »). Les positions restent chez le broker ; l'EA reprend dès son retour."""
         limit = self.cfg.timing.muet_restart_s
+        if limit > 0 and loading:                        # Bot 4.32.0 : l'EA n'a encore rien écrit depuis le lancement
+            limit = max(limit, self.cfg.timing.muet_load_s)
         if limit <= 0 or muet_for <= limit:
             return
         if self.can_restart(inst.id, now):
             self._restarts[inst.id].append(now)
             n = len(self._restarts[inst.id])
+            log.warning("%s : EA muet depuis %d s (%s) : arrêt forcé et relance (%d/%d cette heure)", inst.label, int(muet_for),
+                        "jamais chargé depuis le lancement" if loading else "statut plus écrit", n, self.cfg.timing.restarts_per_hour)
             await self.mgr.restart(inst, force=True)
             self._muet_since.pop(inst.id, None)          # nouveau départ : l'EA a besoin de temps pour réécrire son statut
             self._flagged.pop(inst.id, None)
@@ -320,6 +326,7 @@ class Watchdog:
                 if self.can_restart(inst.id, now):
                     self._restarts[inst.id].append(now)
                     n = len(self._restarts[inst.id])
+                    log.warning("%s : terminal absent : relance (%d/%d cette heure)", inst.label, n, self.cfg.timing.restarts_per_hour)
                     self.mgr.launch(inst, by_bot=False)                  # relance par le watchdog : notifiée (Bot 4.8.5)
                     await self.alert(inst.id, "RELANCE", f"🔴 Terminal de {inst.label} absent : relancé ({n}/{self.cfg.timing.restarts_per_hour} cette heure).", 2)
                 elif self._flagged.get(inst.id) != "LIMITE":
@@ -331,12 +338,16 @@ class Watchdog:
             st = self.status.read(inst.id)
             h = diagnose(inst, st, True, self.cfg, now)
             if h.code == "MUET":
-                self._muet_since.setdefault(inst.id, now)
-                muet_for = now - self._muet_since[inst.id]
-                if muet_for > 120 and self._flagged.get(inst.id) != "MUET":
+                # Bot 4.32.0 : un terminal relancé entre deux passages (bouton 🔄) repart de zéro ; tant que l'EA n'a rien écrit
+                # depuis le lancement, le terminal CHARGE (mesuré : jusqu'à 390 s), il n'est ni signalé ni tué comme muet
+                since = max(self._muet_since.get(inst.id, now), self.mgr.launched_at.get(inst.id, 0.0))
+                self._muet_since[inst.id] = since
+                muet_for = now - since
+                loading = st is None
+                if muet_for > (self.cfg.timing.muet_load_s * 2 / 3 if loading else 120) and self._flagged.get(inst.id) != "MUET":
                     self._flagged[inst.id] = "MUET"
                     await self.alert(inst.id, "MUET", f"🔴 Terminal muet : {inst.label} ({', '.join(h.reasons)}).", 2)
-                await self._unfreeze(inst, muet_for, now)
+                await self._unfreeze(inst, muet_for, now, loading)
                 continue
             self._muet_since.pop(inst.id, None)
             self._muet_limit.discard(inst.id)

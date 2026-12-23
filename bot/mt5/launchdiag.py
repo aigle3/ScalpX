@@ -19,6 +19,7 @@ import logging
 import os
 import threading
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -41,6 +42,7 @@ class Launch:
     total_s: float = 0.0               # lancement → compte connecté
     ea_s: float | None = None          # lancement → premier signe de l'EA
     ok: bool = False
+    stopped: bool = False              # terminal arrêté ou relancé avant la connexion
     together: int = 1                  # lancements en cours en même temps (maximum)
     running: int = 0                   # terminaux du bot en marche
     ncpu: int = 1
@@ -62,6 +64,7 @@ class Launch:
     auth_s: int | None = None          # journal MT5 : 1re ligne → « authorized »
     gap_s: int | None = None           # … plus long silence
     gap_after: str = ""                # … ligne qui le précède
+    waits: str = ""                    # ce que le fil principal attend dans le noyau (3 plus fréquents)
 
 
 # ---------------------------------------------------------------- lecture de /proc
@@ -107,6 +110,16 @@ def _run_delays(pid: int, proc: Path = PROC) -> dict[str, float] | None:
     except OSError:
         pass
     return out or None
+
+
+def _main_wait(pid: int, proc: Path = PROC) -> str:
+    """Où dort le fil principal : fonction du noyau (« pipe » = réponse de wineserver, « ntsync » = autre fil ou événement…),
+    « calcule » s'il ne dort pas, « ? » si le noyau ne le dit pas."""
+    txt = _read(proc / str(pid) / "stat")
+    if txt and txt.rsplit(")", 1)[1].split()[0] == "R":
+        return "calcule"
+    w = _read(proc / str(pid) / "wchan").strip()
+    return w if w and w != "0" else "?"
 
 
 def _swapin_pages(proc: Path = PROC) -> int:
@@ -188,6 +201,7 @@ class Sampler:
         self.term = self.wcpu = None
         self.delays: dict[str, float] | None = None
         self.gone_since: float | None = None
+        self.waits: Counter[str] = Counter()
         rec.ncpu = os.cpu_count() or 1
         rec.ntsync_dev = Path("/dev/ntsync").exists()
 
@@ -220,6 +234,8 @@ class Sampler:
                     r.wait_pin_s += wait
             except OSError:
                 pass
+        if self.pid:
+            self.waits[_main_wait(self.pid)] += 1
         self.gone_since = None if self.pid else (self.gone_since or now)
         # wineserver
         w = _proc_cpu(self.ws) if self.ws else None
@@ -254,6 +270,8 @@ class Sampler:
         r.io_s = io - self.io0 if io is not None and self.io0 is not None else None
         r.mem_s = mem - self.mem0 if mem is not None and self.mem0 is not None else None
         r.swap_mb = (_swapin_pages() - self.swap0) * os.sysconf("SC_PAGE_SIZE") / 2**20
+        n = sum(self.waits.values())
+        r.waits = ", ".join(f"{k} {round(100 * v / n)} %" for k, v in self.waits.most_common(3))
         for f in fields(r):                                     # une décimale suffit
             v = getattr(r, f.name)
             if isinstance(v, float):
@@ -289,6 +307,7 @@ class LaunchMeter:
         """À appeler juste avant le lancement. Ne lève jamais d'exception depuis le fil de mesure."""
         rec = Launch(iid, int(time.time()), running=running)
         marks = mt5log.mark(folder)
+        self.cancel(iid)                                        # relancé : la mesure du lancement précédent est finie
         with self._lock:
             self._n += 1
             key = self._n
@@ -298,6 +317,13 @@ class LaunchMeter:
         t = threading.Thread(target=self._run, args=(key, rec, Path(folder), marks, find_pid), name=f"demarrage-{iid}", daemon=True)
         t.start()
         return t
+
+    def cancel(self, iid: str) -> None:
+        """Terminal arrêté : ses mesures en cours se terminent (sinon elles suivraient le lancement suivant)."""
+        with self._lock:
+            for r in self._active.values():
+                if r.iid == iid and not r.ok:
+                    r.stopped = True
 
     def _run(self, key: int, rec: Launch, folder: Path, marks: dict[str, int], find_pid) -> None:
         try:
@@ -314,6 +340,8 @@ class LaunchMeter:
         s = Sampler(rec, find_pid)
         while True:
             time.sleep(self.period_s)
+            if rec.stopped:
+                break
             s.tick()
             st = status.read(rec.iid)
             if st is not None and st.ts >= rec.ts - 2:
@@ -415,11 +443,11 @@ def verdict(rows: list[Launch]) -> list[str]:
 def detail(r: Launch) -> str:
     """Toutes les mesures d'un lancement, sur une ligne (journal du bot et rapport)."""
     n = lambda v: "?" if v is None else f"{v:.0f}"                                              # noqa: E731
-    return (f"{'connecté en' if r.ok else 'NON connecté après'} {n(r.total_s)} s (EA {n(r.ea_s)} s) ; {r.together} ensemble, "
+    return (f"{'connecté en' if r.ok else 'arrêté avant la connexion, après' if r.stopped else 'NON connecté après'} {n(r.total_s)} s (EA {n(r.ea_s)} s) ; {r.together} ensemble, "
             f"{r.running} en marche ; CPU {n(r.cpu_pct)} %, steal {n(r.steal_pct)} % ; calcul {n(r.term_cpu_s)} s, attente processeur "
             f"{n(r.wait_cpu_s)} s (dont attaché {n(r.wait_pin_s)} s sur {n(r.pinned_s)} s) ; wineserver {n(r.ws_cpu_s)} s, à fond "
             f"{n(r.ws_full_s)} s ; disque {n(r.io_s)} s, mémoire {n(r.mem_s)} s, swap {n(r.swap_mb)} Mo ; connexion {n(r.syn_s)} s, "
-            f"DNS {n(r.dns_s)} s ; journal MT5 {n(r.auth_s)} s, silence {n(r.gap_s)} s")
+            f"DNS {n(r.dns_s)} s ; journal MT5 {n(r.auth_s)} s, silence {n(r.gap_s)} s ; fil principal : {r.waits or '?'}")
 
 
 def report(rows: list[Launch], label=lambda iid: iid) -> str:
@@ -434,7 +462,8 @@ def report(rows: list[Launch], label=lambda iid: iid) -> str:
         t = [r.total_s for r in ok]
         lines.append(f"{len(ok)} mesuré(s) : <b>{_med(t):.0f} s</b> en médiane, de {min(t):.0f} à {max(t):.0f} s")
     lines += ["", "<b>Où passe le temps</b>", *verdict(rows), "", "<b>Par compte</b>"]
-    lines += [f"{esc(label(r.iid))} : " + (f"{r.total_s:.0f} s" if r.ok else f"❌ pas connecté après {r.total_s:.0f} s") for r in rows[-30:]]
+    lines += [f"{esc(label(r.iid))} : " + (f"{r.total_s:.0f} s" if r.ok else f"⏹ arrêté avant la connexion, après {r.total_s:.0f} s" if r.stopped
+                                                else f"❌ pas connecté après {r.total_s:.0f} s") for r in rows[-30:]]
     slow = max(rows, key=lambda r: r.total_s)
     lines += ["", f"<b>Détail du plus lent</b> ({esc(label(slow.iid))})", esc(detail(slow))]
     return "\n".join(lines)

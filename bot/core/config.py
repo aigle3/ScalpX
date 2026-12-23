@@ -48,7 +48,8 @@ class Timing(BaseModel):
     heartbeat_stale_s: int = 30            # au-delà : heartbeat considéré ancien (🟠)
     create_timeout_s: int = 300           # Bot 3.6.2 : 5 min (VPS chargé : le terminal met plus de 2 min à charger l'EA)
     create_max_s: int = 600                # Bot 4.30.0 : délai prolongé jusque-là tant que MT5 progresse encore (plafond absolu)
-    create_progress_s: int = 90            # … « progresse » = journal, Bases/ ou accounts.dat changés depuis moins de … s
+    create_progress_s: int = 300           # … « progresse » = journal, Bases/ ou accounts.dat changés depuis moins de … s (Bot 4.32.0 : 300,
+                                           # avant 90 : MT5 reste silencieux jusqu'à 239 s avant de se connecter)
     create_dead_s: int = 30                # création : terminal fermé depuis ce délai → échec tout de suite
     refused_s: int = 40                    # création : compte vu « non connecté » pendant ce délai → identifiants refusés
     stop_wait_s: int = 30                  # attente après FERMER_TERMINAL avant kill
@@ -63,6 +64,8 @@ class Timing(BaseModel):
     deploy_retry_min: int = 15
     restarts_per_hour: int = 3
     muet_restart_s: int = 300              # terminal lancé mais EA muet (aucun heartbeat) depuis ce délai : relance forcée (0 = jamais)
+    muet_load_s: int = 900                 # Bot 4.32.0 : même relance, mais pour un terminal dont l'EA n'a encore jamais répondu depuis son
+                                           # lancement (chargement mesuré : 200 s en médiane, 390 s au plus avec 23 terminaux)
     park_at_500: bool = True               # Bot 4.15.0 : compte au seuil d'arrêt (ARRET_500, rien d'ouvert, solde ≥ seuil) → terminal arrêté
     park_low_capital: bool = True          # Bot 4.17.0 : capital insuffisant (solde < seuil de reprise, rien d'ouvert) → terminal arrêté (🟧)
     park_delay_s: int = 120                # … après ce délai de stabilité (notifications parties)

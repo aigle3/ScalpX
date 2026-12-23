@@ -543,7 +543,9 @@ async def j_pin(context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     running = [i for i in s.ctx.db.list() if mgr.is_running(i)]            # Bot 4.14.5 : terminaux en marche seulement
     plan = pin_plan(running)
-    targets = {norm_path(mgr.exe(i)): plan[i.id] for i in running}
+    # Bot 4.32.0 : attaché seulement une fois l'EA chargé (statut écrit depuis le lancement). Mesuré : attaché en plein
+    # démarrage, un terminal passait de 16-19 % à 23-36 % du temps à attendre son processeur.
+    targets = {norm_path(mgr.exe(i)): plan[i.id] for i in running if s.ctx.status.read(i.id) is not None}
     n = await asyncio.get_running_loop().run_in_executor(None, pin_terminals, mgr.procs, targets)
     if n:
         log.info("affinité processeur : %d fil(s) d'exécution réglé(s)", n)
