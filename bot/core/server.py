@@ -18,6 +18,8 @@ from pathlib import Path, PurePosixPath
 SYSTEMCTL = "/usr/bin/systemctl"
 UNINSTALL = "/usr/local/sbin/scalpx-uninstall"
 ROOT_UPDATE = "/usr/local/sbin/scalpx-root-update"
+REGISTRY = Path("/var/lib/scalpx/installed-by-scalpx")   # Bot 4.29.3 : ce que l'installation a ajouté (linux/scalpx-registre.sh)
+WINE_FLAG = "--supprimer-wine"
 OWN = ("scalpx-bot.service", "scalpx-xvfb.service")
 
 
@@ -130,10 +132,37 @@ def reboot(run=_run) -> tuple[bool, str]:
     return r.returncode == 0, (r.stderr or "").strip()[-200:]
 
 
-def uninstall(run=_run) -> tuple[bool, str]:
-    """Lance la désinstallation complète (script root, détaché par systemd-run : il survit à l'arrêt du bot)."""
-    r = run(["sudo", "-n", UNINSTALL], timeout=30)
+def uninstall(remove_wine: bool = False, run=_run) -> tuple[bool, str]:
+    """Lance la désinstallation complète (script root, détaché par systemd-run : il survit à l'arrêt du bot).
+    Wine, Xvfb et le dépôt WineHQ sont gardés, sauf remove_wine (et seulement ce que ScalpX a lui-même installé)."""
+    r = run(["sudo", "-n", UNINSTALL] + ([WINE_FLAG] if remove_wine else []), timeout=30)
     return r.returncode == 0, (r.stderr or r.stdout or "").strip()[-200:]
+
+
+def uninstall_safe(script: Path = Path(UNINSTALL)) -> bool:
+    """Le script root installé sait-il garder Wine ? Les versions d'avant le Bot 4.29.3 le supprimaient TOUJOURS, même
+    s'il servait à d'autres programmes : le bot refuse de les lancer tant que 🔧 n'a pas été fait."""
+    try:
+        return WINE_FLAG in Path(script).read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+@dataclass
+class WineOrigin:
+    state: str                                          # scalpx | present | absent | inconnu
+    packages: list[str]                                 # paquets ajoutés par ScalpX (Wine, Xvfb, cabextract)
+    files: list[str]                                    # dépôt WineHQ et clé ajoutés par ScalpX
+
+
+def wine_origin(registry: Path = REGISTRY) -> WineOrigin:
+    """Registre de l'installation ; absent ou illisible = origine inconnue, donc rien à retirer."""
+    try:
+        rows = [ln.split("=", 1) for ln in Path(registry).read_text(encoding="utf-8").splitlines() if "=" in ln and ln[0] != "#"]
+    except (OSError, UnicodeDecodeError):
+        rows = []
+    get = lambda k: [v.strip() for key, v in rows if key == k]                                # noqa: E731
+    return WineOrigin((get("wine") or ["inconnu"])[0], get("paquet"), get("fichier"))
 
 
 def root_update(run=_run) -> tuple[bool, str]:

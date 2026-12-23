@@ -1680,7 +1680,8 @@ async def test_reinitialisation_et_sauvegarde_github_depuis_le_bot(svc, monkeypa
     assert len(pushed) == 2 and "fast=14" in pushed[1]
 
 
-async def test_jeton_de_sauvegarde_et_desinstallation_apres_10_s(svc, monkeypatch):
+@pytest.mark.parametrize("remove", [False, True])
+async def test_jeton_de_sauvegarde_et_desinstallation_apres_10_s(svc, monkeypatch, remove):
     """Bot 4.2.0 : jeton envoyé → dépôt privé trouvé / créé (BACKUP_REPO) → mot de passe → BACKUP_KEY, sauvegarde
     chiffrée ; Bot 3.18.0 : 🧨 trois confirmations, la dernière refusée avant 10 s."""
     ctx, sender, dash, router, notifier, ea, conf = svc
@@ -1709,18 +1710,35 @@ async def test_jeton_de_sauvegarde_et_desinstallation_apres_10_s(svc, monkeypatc
     text, _ = dash.render()
     assert "moi/scalpx-sauvegarde" in text and "Tout est en place" in text
     calls = []
-    monkeypatch.setattr(sv, "uninstall", lambda run=None: calls.append(1) or (True, ""))
+    monkeypatch.setattr(sv, "uninstall", lambda remove_wine=False, run=None: calls.append(remove_wine) or (True, ""))
+    monkeypatch.setattr(sv, "wine_origin", lambda: sv.WineOrigin("scalpx", ["winehq-devel", "xvfb"], ["/etc/apt/x"]))
     router.UNI_STEP_S = 0.01
+    monkeypatch.setattr(sv, "uninstall_safe", lambda: False)                # vieux script root : il supprimerait Wine
+    await router.on_callback("d:uni")
+    assert "Mets d'abord à jour" in sender.all_text() and dash.screen[0] != "confirm"
+    monkeypatch.setattr(sv, "uninstall_safe", lambda: True)
     await router.on_callback("d:uni")
     await router.on_callback(f"ok:{dash.screen[1]}")
     assert await _until(lambda: dash.screen[0] == "confirm" and conf.peek(dash.screen[1]) and "Vraiment" in conf.peek(dash.screen[1]).text)
     await router.on_callback(f"ok:{dash.screen[1]}")
+    # Bot 4.29.3 : question séparée pour Wine, « Garder » coché au départ
+    assert await _until(lambda: "🍷 <b>Wine, Xvfb" in sender.all_text())
+    marked = lambda: [b[0] for row in sender.msgs[router._uni_msg][1] for b in row if b[0].startswith("✔")]   # noqa: E731
+    assert marked() == ["✔ 🍷 Garder Wine"]
+    await router.on_callback("d:uniw:del")
+    assert marked() == ["✔ 🗑 Supprimer Wine, Xvfb et le dépôt"]
+    await router.on_callback("d:uniw:keep")
+    assert marked() == ["✔ 🍷 Garder Wine"]
+    if remove:
+        await router.on_callback("d:uniw:del")
+    await router.on_callback("d:uniw:go")
+    assert await router.on_callback("d:uniw:go") != "OK"                                  # un seul compte à rebours
     assert await _until(lambda: getattr(router, "_uni", ("", 0))[1] > 0)                  # compte à rebours fini
     assert "Bouton disponible dans <b>9</b> s" in sender.all_text()
     assert await router.on_callback("d:unigo:mauvais") != "OK" and not calls
     tok = router._uni[0]
     assert await router.on_callback(f"d:unigo:{tok}") == "OK"
-    assert await _until(lambda: calls == [1])
+    assert await _until(lambda: calls == [remove])
 
 
 

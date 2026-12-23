@@ -133,7 +133,7 @@ flowchart TD
 | Redémarrer le VPS | 🖥 Serveur → 🔁 Redémarrer le VPS (confirmation) |
 | Lancer une commande sur le serveur (diagnostic, sans SSH) | 🖥 Serveur → 💻 Exécuter une commande (confirmée, utilisateur `scalpx`, 2 min max, sortie renvoyée) |
 | Tout effacer sauf bot, BASE et presets | 🖥 Serveur → ♻️ Réinitialiser (double confirmation) |
-| Tout désinstaller | 🖥 Serveur → 🧨 Tout désinstaller (3 confirmations, la dernière après 10 s) |
+| Tout désinstaller | 🖥 Serveur → 🧨 Tout désinstaller (3 confirmations, la dernière après 10 s ; Wine et Xvfb sont gardés sauf demande, et toujours s'ils servent à un autre programme) |
 
 > [!IMPORTANT]
 > **Un compte ne doit jamais tourner sur deux serveurs en même temps** : deux EA = ordres en double.

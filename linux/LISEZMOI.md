@@ -56,6 +56,14 @@ sudo -u scalpx bash -c 'cd ~/scalpx/bot && .venv/bin/python main.py --check'   #
 - Redémarrage du bot (mise à jour, bouton 🔄) : le bot s'arrête et systemd le relance. Les terminaux continuent de tourner.
 - Le VPS redémarre : Xvfb puis le bot démarrent seuls, et le bot relance les terminaux.
 
+## Désinstallation et serveur partagé
+D'autres robots MT4 / MT5 peuvent tourner sur le même serveur. L'installation note donc ce qu'elle ajoute dans
+`/var/lib/scalpx/installed-by-scalpx`, et 🧨 Tout désinstaller pose une question à part pour Wine, Xvfb et le dépôt WineHQ
+(« Garder » par défaut). Ils ne sont retirés que si ScalpX les a lui-même installés, si aucun autre utilisateur n'a de programme
+ou de dossier Wine, et si apt ne retirerait aucun autre paquet. Au moindre doute, ils sont gardés et le bilan envoyé dans
+Telegram dit pourquoi. Serveur installé avant le Bot 4.29.3 : origine de Wine inconnue, donc gardé.
+À la main : `sudo scalpx-uninstall` (garde Wine) ou `sudo scalpx-uninstall --supprimer-wine`.
+
 ## Courtiers
 Un terminal MT5 ne se connecte qu'aux serveurs listés dans son `Config/servers.dat`, fourni par l'installeur MT5 DU courtier.
 L'installation prend l'installeur RoboForex (liste RoboForex prête). Autre courtier : 👥 Comptes → 🏦 Courtiers → ➕

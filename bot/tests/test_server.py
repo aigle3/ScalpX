@@ -50,7 +50,8 @@ def test_mise_a_jour_root_et_desinstallation_par_sudo_sans_mot_de_passe():
     calls = []
     run = lambda a, timeout=30: calls.append(a) or R()                                      # noqa: E731
     assert sv.root_update(run)[0] and calls[-1] == ["sudo", "-n", "/usr/local/sbin/scalpx-root-update"]
-    assert sv.uninstall(run)[0] and calls[-1] == ["sudo", "-n", "/usr/local/sbin/scalpx-uninstall"]
+    assert sv.uninstall(run=run)[0] and calls[-1] == ["sudo", "-n", "/usr/local/sbin/scalpx-uninstall"]     # Wine gardé
+    assert sv.uninstall(True, run)[0] and calls[-1] == ["sudo", "-n", "/usr/local/sbin/scalpx-uninstall", "--supprimer-wine"]
     assert sv.reboot(run)[0] and calls[-1] == ["sudo", "-n", "/usr/bin/systemctl", "reboot"]
 
 

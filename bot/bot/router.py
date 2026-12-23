@@ -300,6 +300,8 @@ class Router:
             return await self._bulk_cb(sub, p)
         elif sub in ("unigo", "unino"):                         # Bot 3.18.3 : dernière confirmation (compte à rebours)
             return await self._uninstall_cb(sub, p)
+        elif sub == "uniw":                                     # Bot 4.29.3 : garder ou supprimer Wine
+            return await self._uninstall_wine_cb(p)
         elif sub in ("srv", "sva", "rbt", "uni", "rup", "wvw"):  # Bot 3.18.0 : 🖥 Serveur (Linux)
             return await self._server_cb(sub, p)
         elif sub == "bkp":                                      # Bot 4.2.0 : ☁️ écran Sauvegarde
@@ -1597,8 +1599,15 @@ class Router:
                                    "relance l'installeur (droits administrateur, services, autorisations), sans question. Comptes, "
                                    "réglages et BASE gardés ; le bot redémarre (≈ 1 à 5 min).", self._root_update, ("sys",), "🔧 Lancer")
         elif sub == "uni":
+            if not await asyncio.to_thread(sv.uninstall_safe):
+                # script root d'avant le Bot 4.29.3 : il supprimerait Wine sans vérifier s'il sert à d'autres programmes
+                await self.sender.send(self.chat_id, "🔧 <b>Mets d'abord à jour l'installation système.</b>\nLe désinstalleur présent sur ce "
+                                       "serveur est ancien : il supprimerait Wine même si d'autres robots s'en servent. Relance 🧨 ensuite.",
+                                       [[("🔧 Mettre à jour maintenant", "d:rup")], [("✖ Fermer", "d:close")]], False)
+                return "Installation système à mettre à jour d'abord"
             return await self._ask("🧨 <b>Tout désinstaller ?</b>\nSupprime de ce VPS : le bot, BASE, tous les comptes MT5, le "
-                                   "préfixe Wine, l'historique, les services, les autorisations, le paquet téléchargé, Wine et Xvfb. Rien ne restera de ScalpX.",
+                                   "préfixe Wine de ScalpX, l'historique, tous les services ScalpX, les autorisations et le paquet téléchargé. "
+                                   "Pour Wine et Xvfb, la question est posée à part.",
                                    self._uninstall_2, ("srv",), "🧨 Continuer")
         await dash.refresh(force=True)
         return ""
@@ -1645,19 +1654,48 @@ class Router:
 
     async def _uninstall_2(self) -> None:
         await self._ask("⚠️ <b>Vraiment sûr ?</b>\nTous les comptes devront être recréés sur un autre serveur, et le bot de ce "
-                        "VPS ne répondra plus jamais. Les positions restent chez le broker.", self._uninstall_3, ("srv",),
+                        "VPS ne répondra plus jamais. Les positions restent chez le broker.", self._uninstall_wine, ("srv",),
                         "🧨 Oui, je suis sûr")
 
     UNI_STEP_S = 1.0                                     # compte à rebours de la dernière confirmation (remplacé dans les tests)
+
+    async def _uninstall_wine(self) -> None:
+        """Bot 4.29.3 : question séparée pour Wine, Xvfb et le dépôt WineHQ ; « Garder » est coché au départ."""
+        from core import server as sv
+        from .server_ui import wine_choice
+        self._uni = ("", 0.0)
+        self._uni_wine = False
+        self._uni_origin = await asyncio.to_thread(sv.wine_origin)
+        text, kb = wine_choice(self._uni_origin, False)
+        self._uni_msg = await self.sender.send(self.chat_id, text, kb, False)
+
+    async def _uninstall_wine_cb(self, p: list[str]) -> str:
+        from .server_ui import wine_choice
+        origin, mid = getattr(self, "_uni_origin", None), getattr(self, "_uni_msg", None)
+        if origin is None or not mid:
+            return "Expiré : recommence depuis 🖥 Serveur"
+        act = p[2] if len(p) > 2 else ""
+        if act == "go":
+            self._uni_origin = None                                    # un seul compte à rebours
+            await self.sender.edit(self.chat_id, mid, "🍷 Wine, Xvfb et dépôt WineHQ : " + (
+                "<b>à supprimer</b> (si rien d'autre ne s'en sert)" if self._uni_wine else "<b>gardés</b>"), None)
+            self._bg(self._uninstall_3())
+            return "OK"
+        self._uni_wine = act == "del" and bool(origin.packages or origin.files)
+        text, kb = wine_choice(origin, self._uni_wine)
+        await self.sender.edit(self.chat_id, mid, text, kb)
+        return "Supprimer Wine" if self._uni_wine else "Garder Wine"
 
     async def _uninstall_3(self) -> None:
         """Dernière confirmation : compte à rebours de 10 s affiché, puis le bouton apparaît (valable 60 s)."""
         import secrets
         tok = secrets.token_hex(4)
         self._uni = (tok, 0.0)
-        txt = "🛑 <b>Dernière confirmation</b> : désinstallation complète de ScalpX sur ce VPS, définitive."
+        txt = ("🛑 <b>Dernière confirmation</b> : désinstallation complète de ScalpX sur ce VPS, définitive.\n🍷 Wine, Xvfb et dépôt "
+               "WineHQ : " + ("<b>supprimés</b> si rien d'autre ne s'en sert." if self._uni_wine else "<b>gardés</b>."))
         mid = await self.sender.send(self.chat_id, f"{txt}\n\n⏳ Bouton disponible dans <b>10</b> s…",
                                      [[("✖ Annuler", "d:unino")]], False)
+        self._uni_msg = mid
         for n in range(9, 0, -1):
             await asyncio.sleep(self.UNI_STEP_S)
             if getattr(self, "_uni", ("", 0))[0] != tok:              # annulé pendant le compte à rebours
@@ -1667,7 +1705,6 @@ class Router:
         if getattr(self, "_uni", ("", 0))[0] != tok:
             return
         self._uni = (tok, _clock())
-        self._uni_msg = mid
         await self.sender.edit(self.chat_id, mid, f"{txt}\n\n👇 Tu peux confirmer (bouton valable 1 min).",
                                [[("🧨 DÉSINSTALLER MAINTENANT", f"d:unigo:{tok}")], [("✖ Annuler", "d:unino")]])
 
@@ -1676,6 +1713,7 @@ class Router:
         mid = getattr(self, "_uni_msg", None)
         if sub == "unino" or not tok:
             self._uni = ("", 0.0)
+            self._uni_origin = None
             if mid:
                 await self.sender.edit(self.chat_id, mid, "✖ Désinstallation annulée.", [[("✖ Fermer", "d:close")]])
             return "Annulé"
@@ -1684,15 +1722,15 @@ class Router:
         self._uni = ("", 0.0)
         if mid:
             await self.sender.edit(self.chat_id, mid, "🧨 <b>Désinstallation confirmée.</b>", None)
-        self._bg(self._uninstall_go())
+        self._bg(self._uninstall_go(self._uni_wine))
         return "OK"
 
-    async def _uninstall_go(self) -> None:
+    async def _uninstall_go(self, remove_wine: bool = False) -> None:
         from core import server as sv
         self.ctx.db.add_action("", "DÉSINSTALLATION", True, "")
-        await self.sender.send(self.chat_id, "🧨 <b>Désinstallation lancée.</b> Le serveur t'envoie chaque étape ici, puis un "
-                               "dernier message quand tout est effacé.", None, True)
-        ok, err = await asyncio.to_thread(sv.uninstall)
+        await self.sender.send(self.chat_id, "🧨 <b>Désinstallation lancée.</b> Le serveur t'envoie chaque étape ici, puis le "
+                               "bilan exact de ce qui a été supprimé et conservé.", None, True)
+        ok, err = await asyncio.to_thread(sv.uninstall, remove_wine)
         if not ok:
             self.dash.goto("srv")
             self.dash.flash(f"❌ Désinstallation refusée : {esc(err or 'droits administrateur absents (relance install.sh)')}")

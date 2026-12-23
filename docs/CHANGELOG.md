@@ -6,6 +6,7 @@ Les numéros de ligne sont ceux des fichiers v5.
 ## Versions
 | Version | Date | Changement |
 |---|---|---|
+| Bot 4.29.3 | 2026-12-23 | **🧨 La désinstallation ne retire plus Wine s'il sert à d'autres programmes.** L'installation note ce qu'elle ajoute (Wine, Xvfb, dépôt WineHQ) dans `/var/lib/scalpx/installed-by-scalpx`. Question séparée dans Telegram, « 🍷 Garder Wine » coché d'avance. Si tu choisis de supprimer, seuls les paquets notés partent, et seulement si aucun autre utilisateur n'a de programme ou de dossier Wine et si apt ne toucherait à rien d'autre ; au moindre doute (dont un serveur installé avant cette version), tout est gardé. Plus d'`apt-get autoremove`. Tous les services `scalpx-*` (dont `scalpx-vnc`) et les réglages ntsync sont supprimés. Bilan exact à la fin : supprimé / conservé. Le bot refuse de lancer l'ancien désinstalleur : faire d'abord 🔔 🔧 Installation système. EA inchangé. |
 | Bot 4.29.2 | 2026-12-23 | **📄 Rapport PDF : deux chiffres mieux expliqués.** « Drawdown max » devient « Plus forte baisse » (depuis un sommet), avec les dates du sommet et du creux ; la ligne TOTAL du tableau des comptes n'affiche plus de DD, qui passait pour une somme. « Argent placé sur les comptes » devient « Argent net engagé, au plus » (dépôts − retraits). Calculs inchangés. |
 | Bot 4.29.1 | 2026-12-22 | **Annulation de la 4.29.0.** L'import des relevés du courtier est retiré : le bot redevient identique à la 4.28.3. |
 | Bot 4.29.0 | 2026-12-22 | Import des relevés du courtier (annulé en 4.29.1). |

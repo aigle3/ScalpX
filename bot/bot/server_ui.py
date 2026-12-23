@@ -47,3 +47,23 @@ def server_screen(st: sv.Stats | None, auto: dict[str, str], sudo: bool, flash: 
     ]
     text = "\n".join(lines)
     return (f"{flash}\n\n{text}" if flash else text), [r for r in kb if r]
+
+
+def wine_choice(o: sv.WineOrigin, remove: bool) -> tuple[str, Keyboard]:
+    """Bot 4.29.3 : confirmation séparée « Wine, Xvfb et dépôt WineHQ » de la désinstallation (« Garder » par défaut)."""
+    origin = {"scalpx": "Wine a été installé par ScalpX.",
+              "present": "Wine était <b>déjà là avant ScalpX</b> : il sera gardé.",
+              "absent": "Wine n'a pas été installé par ScalpX : il sera gardé."}.get(
+                  o.state, "Origine de Wine <b>inconnue</b> (serveur installé avant ce suivi) : il sera gardé.")
+    lines = ["🍷 <b>Wine, Xvfb et dépôt WineHQ</b>", origin, ""]
+    kb: Keyboard = [[(("✔ " if not remove else "") + "🍷 Garder Wine", "d:uniw:keep")]]
+    if o.packages or o.files:
+        lines += ["Ajoutés par ScalpX : <code>" + esc(", ".join([p.split(":")[0] for p in o.packages]
+                                                              + (["dépôt WineHQ"] if o.files else []))) + "</code>", "",
+                  "Si d'autres robots MT4 / MT5 tournent sur ce serveur, garde Wine : sans lui, ils ne redémarrent plus. "
+                  "Si tu choisis de supprimer, le serveur vérifie d'abord que personne d'autre ne s'en sert ; au moindre doute, il garde tout."]
+        kb.append([(("✔ " if remove else "") + "🗑 Supprimer Wine, Xvfb et le dépôt", "d:uniw:del")])
+    else:
+        lines.append("Rien à supprimer ici : ScalpX n'a rien noté comme ajouté par lui.")
+    kb += [[("▶ Continuer", "d:uniw:go")], [("✖ Annuler", "d:unino")]]
+    return "\n".join(lines), kb

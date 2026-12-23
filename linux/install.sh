@@ -45,8 +45,9 @@ die()  { DIED=1; echo -e "  \e[31m[ERREUR]\e[0m $*"; lg "[ERREUR] $*"; tg "❌ <
 # Filet : toute erreur imprévue s'affiche (ligne et commande) au lieu d'un arrêt muet.
 # Filet : un arrêt imprévu (set -e) s'affiche avec la commande en cause, au lieu d'un arrêt muet.
 DIED=""; CLEAN=""
-on_exit() { local rc=$1 cmd=$2; set +e; [ -n "$CLEAN" ] && rm -rf "$CLEAN"
+on_exit() { local rc=$1 cmd=$2; set +e; reg_noter; [ -n "$CLEAN" ] && rm -rf "$CLEAN"
             if [ "$rc" -ne 0 ] && [ -z "$DIED" ]; then die "arrêt inattendu (code $rc) sur : ${cmd:0:160}"; fi; }
+reg_noter() { :; }                                          # remplacé par linux/scalpx-registre.sh (étape 1)
 trap 'on_exit $? "$BASH_COMMAND"' EXIT
 ask()  { local r=""; [ -n "$AUTO" ] && { echo ""; return; }; printf '  %s ' "$1" >&2
          if [ -t 0 ]; then read -r r || true; else read -r r </dev/tty || true; fi; echo "$r"; }
@@ -68,6 +69,9 @@ apt-get() { command apt-get -o DPkg::Lock::Timeout=600 -o Acquire::http::Timeout
 if pgrep -x unattended-upgr >/dev/null 2>&1 || pgrep -f apt.systemd.daily >/dev/null 2>&1; then
     echo "  Mises à jour automatiques d'Ubuntu en cours : attente de leur fin (10 min max)…"
 fi
+# Registre de ce que ScalpX ajoute (Wine, Xvfb, dépôt WineHQ) : la désinstallation ne retire rien d'autre.
+. "$PKG/linux/scalpx-registre.sh"
+reg_avant
 dpkg --add-architecture i386
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl wget gnupg xvfb xauth cabextract python3 python3-venv >/dev/null
@@ -103,7 +107,9 @@ if ! command -v wine >/dev/null || { ! wine_mt5_ok && [ ! -f "$BASE/terminal64.e
         ok "Wine de WineHQ ($got)"
     elif ! command -v wine >/dev/null; then
         warn "Wine devel de WineHQ indisponible : Wine d'Ubuntu à la place"
-        rm -f "/etc/apt/sources.list.d/winehq-${VERSION_CODENAME}.sources"; apt-get update -qq
+        src="/etc/apt/sources.list.d/winehq-${VERSION_CODENAME}.sources"
+        reg_dans "$src" "$REG_FICHIERS_AVANT" || rm -f "$src"               # dépôt déjà là avant ScalpX : gardé
+        apt-get update -qq
         apt-get install -y -qq wine >/dev/null
         apt-get install -y -qq wine64 wine32:i386 >/dev/null 2>&1 || true     # 22.04 / 24.04 : paquets séparés
     fi
@@ -111,6 +117,11 @@ if ! command -v wine >/dev/null || { ! wine_mt5_ok && [ ! -f "$BASE/terminal64.e
 fi
 command -v wine >/dev/null || die "Wine non installé"
 ok "$(wine --version)"
+reg_noter
+case "$(reg_lire wine)" in
+    scalpx) ok "registre : Wine installé par ScalpX (la désinstallation pourra le retirer, si tu le demandes)" ;;
+    *)      ok "registre : Wine non installé par ScalpX (ou origine inconnue), il sera gardé à la désinstallation" ;;
+esac
 PY=python3
 if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
     apt-get install -y -qq python3.11 python3.11-venv >/dev/null || die "Python 3.11+ requis (Ubuntu 24.04 conseillé)"
@@ -404,7 +415,7 @@ SC=/usr/bin/systemctl
 SUD=$(mktemp)
 cat > "$SUD" <<SUDEOF
 # ScalpX : commandes administrateur permises au bot (écrit par linux/install.sh)
-$U ALL=(root) NOPASSWD: $SC reboot, $SC enable --now scalpx-bot.service, $SC enable --now scalpx-xvfb.service, /usr/local/sbin/scalpx-uninstall "", /usr/local/sbin/scalpx-root-update ""
+$U ALL=(root) NOPASSWD: $SC reboot, $SC enable --now scalpx-bot.service, $SC enable --now scalpx-xvfb.service, /usr/local/sbin/scalpx-uninstall "", /usr/local/sbin/scalpx-uninstall --supprimer-wine, /usr/local/sbin/scalpx-root-update ""
 SUDEOF
 if visudo -cf "$SUD" >/dev/null; then
     install -m 440 -o root -g root "$SUD" /etc/sudoers.d/scalpx
