@@ -328,7 +328,7 @@ async def test_essai_sur_4_comptes(tmp_path):
         pass
     res = await groups.run_trial(ctx, say, wait_s=0.1)
     assert set(res["comptes"]) == {"1_S", "2_S", "3_S", "4_S"}                     # le compte avec une position est évité
-    assert [g for _, g in launched] == [0] * 4 + [1] * 8 and len(running) == 6
+    assert [g for _, g in launched] == [0] * 4 + [1] * 4 and len(running) == 6
     a, b = groups.trial_gain(res)
     assert round(a) == 200 and round(b) == 30
     assert groups.mode(ctx.db) == "essai" and groups.size(ctx.cfg, ctx.db) == 0     # les autres comptes ne bougent pas
@@ -364,7 +364,7 @@ async def test_essai_disque_plein_aucun_compte_arrete(tmp_path, monkeypatch):
 
 def test_essai_seulement_serveur_au_calme(tmp_path):
     from types import SimpleNamespace as NS
-    ctx, _, _ = _trial_ctx(tmp_path)
+    ctx, _, running = _trial_ctx(tmp_path)
     ctx.cfg.wine.auto_groups = True
     ctx.watchdog = NS(_queue=[])
     assert groups.ready_for_trial(ctx)
@@ -374,7 +374,13 @@ def test_essai_seulement_serveur_au_calme(tmp_path):
     read = ctx.status.read
     ctx.status.read = lambda iid: None if iid == "5_S" else read(iid)
     assert not groups.ready_for_trial(ctx)                                          # un terminal charge encore
+    running.discard("5_S")
+    assert groups.ready_for_trial(ctx)                                              # compte en panne, pas en marche : ignoré
+    running.add("5_S")
     ctx.status.read = read
+    ctx.db.meta_set(groups.TRIAL_KEY, '{"comptes": {}, "fini": true, "erreur": "il faut au moins 2 comptes connectés"}')
+    assert groups.ready_for_trial(ctx)                                              # essai vide lancé au bouton (4.33.0) : ne compte pas
+    ctx.db.meta_set(groups.TRIAL_KEY, "")
     ctx.cfg.wine.auto_groups = False
     assert not groups.ready_for_trial(ctx)
     ctx.cfg.wine.auto_groups = True

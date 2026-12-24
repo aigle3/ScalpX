@@ -386,14 +386,14 @@ def trial(db) -> dict:
 
 
 def trial_accounts(ctx, n: int = GROUP) -> list:
-    """Comptes de l'essai : connectés, hors clôture au seuil ; ceux sans position d'abord, puis par numéro."""
+    """Comptes de l'essai : connectés, hors clôture au seuil ; ceux qui ont le moins de positions d'abord, puis par numéro."""
     from storage.db import DEMARRE
     out = []
     for i in ctx.db.list():
         st = ctx.status.read(i.id)
         if (i.desired_state == DEMARRE and group_of(Path(i.folder)) == 0 and st is not None and st.connecte
                 and not st.phase_cloture500 and ctx.mgr.is_running(i)):
-            out.append((st.positions > 0, i.login, i))
+            out.append((st.positions, i.login, i))
     return [i for *_, i in sorted(out, key=lambda x: x[:2])[:n]]
 
 
@@ -408,7 +408,7 @@ async def _timed_restart(ctx, inst, wait_s: float) -> float | None:
 
 
 async def run_trial(ctx, say, wait_s: float = 900.0) -> dict:
-    """Même compte, mesuré avant puis dans son groupe complet : 4 redémarrages, passage dans le groupe, 4 redémarrages.
+    """Même compte, mesuré avant puis à son passage dans le groupe : 2 redémarrages par compte.
     Un par un : un seul terminal démarre à la fois, avant comme après. Un compte qui ne se connecte pas revient au principal."""
     db = ctx.db
     insts = trial_accounts(ctx)
@@ -428,23 +428,18 @@ async def run_trial(ctx, say, wait_s: float = 900.0) -> dict:
         g = choose(counts([Path(i.folder) for i in db.list()]), GROUP, set())
         await asyncio.to_thread(ensure_prefix, main, g)      # avant tout arrêt : un disque plein n'arrête aucun compte
         for k, i in enumerate(insts, 1):
-            await say(f"🍷 <b>Essai 1/3</b> · temps actuel : {i.label} ({k}/{len(insts)})…")
+            await say(f"🍷 <b>Essai 1/2</b> · temps actuel : {i.label} ({k}/{len(insts)})…")
             res["comptes"][i.id]["avant"] = await _timed_restart(ctx, i, wait_s)
             save()
         for k, i in enumerate(insts, 1):
-            await say(f"🍷 <b>Essai 2/3</b> · passage dans le groupe : {i.label} ({k}/{len(insts)})…")
+            await say(f"🍷 <b>Essai 2/2</b> · dans le groupe : {i.label} ({k}/{len(insts)})…")
             set_group(Path(i.folder), g)
-            if await _timed_restart(ctx, i, wait_s) is None:
+            t = res["comptes"][i.id]["groupe"] = await _timed_restart(ctx, i, wait_s)
+            if t is None:
                 await _back(ctx, i)
                 res["comptes"][i.id]["echec"] = True
-                save()
-        res["attache"] = await asyncio.to_thread(server_pinned, group_prefix(main, g), core_of(g))
-        for k, i in enumerate(insts, 1):
-            if res["comptes"][i.id].get("echec"):
-                continue
-            await say(f"🍷 <b>Essai 3/3</b> · temps dans le groupe : {i.label} ({k}/{len(insts)})…")
-            res["comptes"][i.id]["groupe"] = await _timed_restart(ctx, i, wait_s)
             save()
+        res["attache"] = await asyncio.to_thread(server_pinned, group_prefix(main, g), core_of(g))
     except Exception as exc:
         log.exception("essai des groupes")
         res["erreur"] = str(exc)
@@ -481,29 +476,48 @@ def trial_gain(res: dict) -> tuple[float, float] | None:
     return (median(a for a, _ in both), median(b for _, b in both)) if len(both) >= 2 else None
 
 
+_waiting = ""                            # dernière raison d'attente écrite au journal
+
+
 def ready_for_trial(ctx) -> bool:
-    """Essai à lancer maintenant ? Pas encore fait, serveur au calme (aucun terminal en chargement, presque tous connectés)."""
+    """Essai à lancer maintenant ? Sinon la raison est écrite au journal (une fois par raison)."""
+    global _waiting
+    why = _why_not(ctx)
+    if why != _waiting:
+        _waiting = why
+        log.info("essai des groupes : %s", f"en attente ({why})" if why else "conditions réunies, il commence")
+    return not why
+
+
+def _why_not(ctx) -> str:
+    """Pas encore fait, serveur au calme (aucun terminal en chargement, presque tous connectés). "" = prêt."""
     from core import weekend as wk
     from storage.db import DEMARRE
     cfg, db = ctx.cfg, ctx.db
     if not getattr(cfg.wine, "auto_groups", False) or size(cfg, db) > 0 or wk.active(db):
-        return False
+        return "désactivé, déjà appliqué à tous ou week-end"
     res = trial(db)
+    if res and "n" not in res and mode(db) == "":          # Bot 4.34.2 : essai de la 4.33.0 (bouton) resté sans suite : ne compte pas
+        res = {}
     if res.get("fini") or res.get("n", 0) >= TRIES:
         if mode(db) == "essai":                            # interrompu trop souvent : tout le monde revient au principal
             db.meta_set(MODE_KEY, "")
-        return False
+        return "déjà fait"
     if mode(db) == "essai":                                # interrompu : retour au principal d'abord (même passage que d'habitude)
         db.meta_set(MODE_KEY, "")
-        return False
-    if any(leftovers(cfg, db)) or not prefix_ready(cfg.wine.options().prefix_path()):
-        return False
-    want = [i for i in db.list() if i.desired_state == DEMARRE]
+        return "essai interrompu, retour à l'environnement principal d'abord"
+    if any(leftovers(cfg, db)):
+        return "un ancien environnement de groupe est encore là"
+    if not prefix_ready(cfg.wine.options().prefix_path()):
+        return "environnement Wine principal introuvable"
+    # Bot 4.34.2 : seuls les terminaux en marche comptent (un compte en panne ne bloque plus l'essai pour toujours)
+    want = [i for i in db.list() if i.desired_state == DEMARRE and ctx.mgr.is_running(i)]
     sts = [ctx.status.read(i.id) for i in want]
-    if any(st is None for st in sts) or (ctx.watchdog is not None and ctx.watchdog._queue):
-        return False                                       # un terminal charge encore
+    load = sum(st is None for st in sts)
+    if load or (ctx.watchdog is not None and ctx.watchdog._queue):
+        return "des terminaux chargent encore"
     online = sum(st.connecte and st.age_s() < 60 for st in sts)
-    return online >= GROUP and online >= 0.8 * len(want)
+    return "" if online >= GROUP and online >= 0.8 * len(want) else "trop peu de comptes connectés"
 
 
 def decide(ctx) -> str:
