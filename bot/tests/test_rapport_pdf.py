@@ -572,6 +572,7 @@ def test_baisses_identiques_d_un_rapport_a_l_autre(tmp_path):
     from core import rapport_pdf
     now = int(time.time())
     db = _marche(tmp_path, now)
+    veille = datetime.fromtimestamp(now - DAY, ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")   # jours finis (le soir, le dernier rapport passe minuit)
     vus = []
     for plus_tard in (0, 1234, 8400, 5 * H + 17):
         data = rd.collecter(db, [], now - 40 * DAY, now + plus_tard)
@@ -579,8 +580,8 @@ def test_baisses_identiques_d_un_rapport_a_l_autre(tmp_path):
         vus.append((round(k["dd_eur"], 2), round(k["dd_pct"], 2), k["dd_du"], k["dd_au"],
                     tuple((c["dd_eur"], c["dd_max"], c["date_ajout"]) for c in data["comptes"]),
                     tuple((m["date"], m["type"], m["montant"]) for m in data["mouvements"]),
-                    tuple((j, round(v, 2)) for j, v in k["pnl_jour"][:-2])))
-    assert all(v == vus[0] for v in vus)
+                    tuple((j, round(v, 2)) for j, v in k["pnl_jour"] if str(j)[:10] < veille)))
+    assert vus[0][6] and all(v == vus[0] for v in vus)
     # chute de 2 minutes sur deux comptes : vue en entier, et le dépôt noté en retard n'est ni un gain ni une perte
     assert -300 < vus[0][0] <= -240 and abs((vus[0][3] - datetime.fromtimestamp(now - 20 * DAY)).total_seconds()) < DAY
     par_compte = [c[0] for c in vus[0][4]]
