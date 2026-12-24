@@ -5,8 +5,9 @@ Un préfixe Wine = un seul processus wineserver, qui ne travaille que sur UN pro
     groupe 1 → ~/.wine-g1, groupe 2 → ~/.wine-g2, …   (le préfixe principal ~/.wine garde BASE, MetaEditor et le testeur)
 
 - au plus `group_size` terminaux par groupe (réglage [wine] group_size, 4 par défaut ; 0 = un seul préfixe comme avant) ;
-- un nouveau compte va dans le groupe qui en a le moins ; tous pleins → nouveau groupe ;
-- un compte n'est jamais déplacé tout seul, sauf la répartition initiale des comptes encore dans le préfixe principal ;
+- un nouveau compte va dans le groupe qui en a le moins ; tous pleins → nouveau groupe, jusqu'à un par processeur, puis
+  les groupes grandissent également ;
+- un compte n'est déplacé que pour quitter le préfixe principal, ou si un processeur porte nettement plus de comptes que les autres ;
 - le groupe d'un compte est noté dans son dossier (wine_groupe.txt) ;
 - un préfixe de groupe est une COPIE du préfixe principal (mêmes clés de chiffrement Windows : MT5 y retrouve les mots
   de passe qu'il a mémorisés) ; son dossier Common (fichiers d'échange bot ↔ EA) est un lien vers celui du préfixe
@@ -15,6 +16,7 @@ Un préfixe Wine = un seul processus wineserver, qui ne travaille que sur UN pro
 Bot 4.33.0 : retirés en 4.11.0 (aucun gain), les groupes reviennent avec UNE différence : les terminaux d'un groupe ET son
 wineserver sont attachés au MÊME processeur (l'affinité n'existait pas en 4.10.0). Mesuré sur un VPS à 6 cœurs, compte démo :
 connexion en 23-52 s sur le même processeur, 55-73 s tout libre, 76-90 s terminal attaché et wineserver libre.
+Bot 4.35.0 : serveur neuf → répartition d'office dès le premier compte ; processeurs ajoutés au serveur → comptes rééquilibrés.
 État gardé dans la base (clé wine_groups) : « » = un seul environnement, « essai » = 4 comptes, « tous » = tous les comptes.
 """
 from __future__ import annotations
@@ -228,9 +230,9 @@ def existing_groups(main: Path) -> set[int]:
     return out
 
 
-async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None, limit: int = 0) -> int:
+async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None, limit: int = 0, move: bool = False) -> int:
     """Place un terminal (pas encore lancé) dans un groupe ; crée l'environnement si besoin. 0 = groupes désactivés.
-    Un terminal qui a déjà un groupe le garde. limit : taille imposée (essai), sinon celle du réglage."""
+    Un terminal qui a déjà un groupe le garde, sauf move (rééquilibrage). limit : taille imposée (essai), sinon celle du réglage."""
     per = limit or size(cfg, db)
     if per <= 0:
         return 0
@@ -239,7 +241,7 @@ async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None, limit: i
     if not prefix_ready(main):                             # pas de Wine ici (tests, Windows…) : rien à répartir
         return 0
     async with _lock():
-        if cur > 0:
+        if cur > 0 and not move:
             await asyncio.to_thread(ensure_prefix, main, cur)
             return cur
         folders = [Path(i.folder) for i in db.list() if Path(i.folder) != Path(folder) and i.id != exclude_id]
@@ -264,6 +266,41 @@ def summary(cfg, db) -> str:
     parts = " · ".join(str(cnt[g]) for g in sorted(cnt))
     return (f"🍷 Wine : {len(cnt)} environnement(s) ({parts})"
             + (f" · {rest} encore dans le principal" if rest else ""))
+
+
+def adopt_fresh(cfg, db) -> bool:
+    """Bot 4.35.0 : serveur neuf (aucun compte, jamais essayé) → répartition d'office, sans essai : gain mesuré le 24/12
+    (démarrage 200 s → 31 s à 24 comptes), et chaque compte est créé directement à sa place, même par lot de 50."""
+    if (not getattr(cfg.wine, "auto_groups", False) or size(cfg, db) > 0 or mode(db) or trial(db)
+            or (os.cpu_count() or 1) < 2 or db.list()):   # historique restauré (comptes archivés) : ne compte pas
+        return False
+    db.meta_set(MODE_KEY, "tous")
+    log.info("serveur neuf : terminaux répartis par processeur dès le premier compte")
+    return True
+
+
+def spread(ctx, ncpu: int | None = None) -> list:
+    """Bot 4.35.0 : comptes à déplacer quand un processeur en porte nettement plus que les autres (serveur passé à plus de
+    processeurs, plusieurs comptes supprimés du même groupe). Écart d'un seul compte : toléré, rien n'est redémarré."""
+    from core import weekend as wk
+    from storage.db import DEMARRE
+    per = size(ctx.cfg, ctx.db)
+    if per <= 0 or wk.active(ctx.db) or FAILED:            # un déplacement raté : on n'insiste pas (prochain démarrage du bot)
+        return []
+    ncpu = ncpu or os.cpu_count() or 1
+    by: dict[int, list] = {}
+    insts = [i for i in ctx.db.list() if group_of(Path(i.folder)) > 0]
+    for i in insts:
+        by.setdefault(core_of(group_of(Path(i.folder)), ncpu), []).append(i)
+    fair = max(per, -(-len(insts) // ncpu))
+    out: list = []
+    if max(map(len, by.values()), default=0) <= fair + 1:
+        return out
+    for here in by.values():
+        movable = [i for i in here if i.desired_state == DEMARRE and ctx.mgr.is_running(i)]
+        movable.sort(key=lambda i: getattr(ctx.status.read(i.id), "positions", 0) or 0)     # sans position d'abord
+        out += movable[:max(0, len(here) - fair)]
+    return out
 
 
 def pending(ctx) -> list:
@@ -292,14 +329,17 @@ async def rebalance(ctx, say=None, wait_s: float = 900.0) -> list[str]:
     if size(cfg, db) <= 0:
         return []
     todo = pending(ctx)
+    n_new = len(todo)
+    todo += spread(ctx)
     report: list[str] = []
     for k, inst in enumerate(todo, 1):
+        back = group_of(Path(inst.folder))                 # 0 = environnement principal ; > 0 : rééquilibrage
         running = mgr.is_running(inst)
         want_run = running or inst.desired_state in (DEMARRE, MAINTENANCE)
         if say:
             await say(f"🍷 Répartition des terminaux : {k}/{len(todo)} · {inst.label}…")
         try:
-            n = await assign(cfg, db, Path(inst.folder), inst.id, say)   # environnement prêt AVANT l'arrêt du terminal
+            n = await assign(cfg, db, Path(inst.folder), inst.id, say, move=k > n_new)   # environnement prêt AVANT l'arrêt du terminal
         except Exception as exc:
             log.exception("répartition %s", inst.id)
             FAILED.add(inst.id)
@@ -320,14 +360,16 @@ async def rebalance(ctx, say=None, wait_s: float = 900.0) -> list[str]:
         if await _connected(status, inst.id, wait_s):
             report.append(f"✅ {inst.label} → n°{n}")
             continue
-        # échec : retour dans le préfixe principal
-        log.warning("répartition : %s ne se connecte pas dans l'environnement %d : retour au principal", inst.id, n)
+        # échec : retour à sa place d'avant
+        log.warning("répartition : %s ne se connecte pas dans l'environnement %d : retour au n°%d", inst.id, n, back)
         FAILED.add(inst.id)
-        set_group(Path(inst.folder), 0)
+        set_group(Path(inst.folder), back)
         await mgr.stop(inst, force=True, set_desired=None)
         if not mgr.is_running(inst):
             mgr.launch(inst)
-        report.append(f"↩️ {inst.label} : pas connecté dans le n°{n}, remis dans le principal")
+        report.append(f"↩️ {inst.label} : pas connecté dans le n°{n}, remis " + (f"dans le n°{back}" if back else "dans le principal"))
+        if back:                                           # rééquilibrage : confort seulement, arrêté au premier échec
+            break
     return report
 
 

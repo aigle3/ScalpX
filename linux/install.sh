@@ -167,7 +167,7 @@ if [ -f "$PFX/system.reg" ] && { [ -n "$WINE_CHANGED" ] || ! pfx_ok; }; then
     fi
     if [ -n "$WINE_CHANGED" ]; then echo "  Nouveau Wine : préfixe recréé"; else warn "préfixe Wine cassé (installation interrompue ?) : recréé"; fi
     as_u wineserver -k 2>/dev/null || true; pkill -u "$U" -f 'wine|\.exe' 2>/dev/null || true; sleep 2
-    rm -rf "$PFX"
+    rm -rf "$PFX" "$PFX"-g[0-9]*                            # copies par processeur comprises (aucun compte ici)
 fi
 if [ ! -f "$PFX/system.reg" ]; then
     echo "  Création du préfixe Wine (1 à 3 min)…"

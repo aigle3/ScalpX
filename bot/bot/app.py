@@ -78,13 +78,13 @@ class TelegramSender:
         return await fn(*a, **kw)
 
     async def send(self, chat_id: int, text: str, kb: Keyboard | None = None, silent: bool = False) -> int:
-        m = await self._retrying(self.bot.send_message, chat_id=chat_id, text=text, parse_mode=ParseMode.HTML,
+        m = await self._retrying(self.bot.send_message, chat_id=chat_id, text=render.fit(text), parse_mode=ParseMode.HTML,
                                  reply_markup=self.markup(kb), disable_notification=silent)
         return self._sent(m)
 
     async def edit(self, chat_id: int, message_id: int, text: str, kb: Keyboard | None = None) -> str:
         try:
-            await self.bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text,
+            await self.bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=render.fit(text),
                                              parse_mode=ParseMode.HTML, reply_markup=self.markup(kb))
             return EditResult.OK
         except RetryAfter as e:
@@ -658,18 +658,23 @@ async def j_groups(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Bot 4.10.0 : comptes encore dans le préfixe Wine principal → répartis dans les environnements (un par un),
     en tâche de fond, avec un message de suivi."""
     from mt5 import groups
+    from storage.db import EN_CREATION
     s = svc(context)
     cfg = s.ctx.cfg
     if getattr(s, "_groups_task", None) is not None or s.router.groups_busy():
         return
     if s.ctx.deploy.running or s.router.building or s.router.installing:
         return
+    groups.adopt_fresh(cfg, s.ctx.db)                           # Bot 4.35.0 : serveur neuf ou réinitialisé
+    refused = s.ctx.db.meta_get("creations_refusees")           # mot de passe refusé, en attente d'un nouvel essai : ne bloque pas
+    if any(i.desired_state == EN_CREATION and i.id not in refused for i in s.ctx.db.list()):   # création (en lot) en cours : après
+        return
     on = groups.size(cfg, s.ctx.db) > 0
     if groups.ready_for_trial(s.ctx):                           # Bot 4.34.0 : 4 comptes d'abord, puis tous si le gain est réel
         s.router.start_groups_trial()
         return
     if on:
-        if not groups.pending(s.ctx):
+        if not groups.pending(s.ctx) and not groups.spread(s.ctx):
             return
     else:                                                       # Bot 4.11.0 : groupes désactivés → retour au principal
         insts, pres = groups.leftovers(cfg, s.ctx.db)

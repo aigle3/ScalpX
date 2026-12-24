@@ -594,6 +594,22 @@ def paginate(items: list, page: int, size: int) -> tuple[list, int, int]:
     return items[page * size:(page + 1) * size], page, pages
 
 
+def fit(text: str, limit: int = 4000) -> str:
+    """Bot 4.35.0 : texte trop long pour Telegram (4096, refusé en entier) → coupé à une fin de ligne, balises refermées."""
+    import re
+    if len(text) <= limit:
+        return text
+    head = text[:limit - 80]
+    head = head.rsplit("\n", 1)[0] if "\n" in head else head.rsplit("<", 1)[0].rsplit("&", 1)[0]
+    still: list[str] = []
+    for close, tag in re.findall(r"<(/?)([a-z]+)[^>]*>", head):
+        if not close:
+            still.append(tag)
+        elif still and still[-1] == tag:
+            still.pop()
+    return head + "".join(f"</{t}>" for t in reversed(still)) + f"\n… (+ {text.count(chr(10)) - head.count(chr(10))} lignes)"
+
+
 def join_notices(lines: Iterable[str], limit: int = 3800) -> list[str]:
     """Regroupe des blocs de texte en messages ≤ limit caractères (Telegram : 4096)."""
     out: list[str] = []

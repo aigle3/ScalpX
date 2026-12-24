@@ -135,7 +135,7 @@ async def test_repartition_initiale_un_par_un_et_retour_si_echec(tmp_path):
     ok = NS(connecte=True, age_s=lambda: 1)
     status = NS(read=lambda iid: None if iid == "2_S" else ok)          # le 3e ne se connecte pas
     cfg = NS(wine=NS(group_size=2, options=lambda: WineOptions(prefix=main)))
-    ctx = NS(cfg=cfg, db=NS(list=lambda: insts), mgr=mgr, status=status)
+    ctx = NS(cfg=cfg, db=NS(list=lambda: insts, meta_get=lambda k, d="": d), mgr=mgr, status=status)
     said = []
 
     async def say(t):
@@ -412,3 +412,113 @@ def test_essai_seulement_serveur_au_calme(tmp_path):
     assert groups.ready_for_trial(ctx)
     ctx.db.meta_set(groups.TRIAL_KEY, '{"comptes": {}, "fini": false, "n": 3}')
     assert not groups.ready_for_trial(ctx)
+
+
+# ---------------------------------------------------------------- Bot 4.35.0 : 50 comptes et plus
+def _big_ctx(tmp_path, total: int, ncpu: int, monkeypatch, state="DEMARRE"):
+    """Serveur simulé : vrais dossiers, vrais environnements copiés, faux terminaux."""
+    from types import SimpleNamespace as NS
+    from mt5.wine import WineOptions
+    main = _prefix(tmp_path / ".wine", os.environ.get("USER") or os.environ.get("LOGNAME") or "scalpx")
+    monkeypatch.setattr(groups.os, "cpu_count", lambda: ncpu)
+    monkeypatch.setattr(groups, "_LOCK", None)
+    monkeypatch.setattr(groups, "FAILED", set())
+    insts, meta, running, moves, down = [], {}, set(), [], []
+
+    def add(k: int):
+        f = tmp_path / "inst" / f"{k}_S"
+        f.mkdir(parents=True)
+        i = NS(id=f"{k}_S", login=k, folder=str(f), label=f"C{k}", desired_state=state)
+        insts.append(i)
+        running.add(i.id)
+        return i
+
+    async def stop(inst, force=False, set_desired=None):
+        running.discard(inst.id)
+        down.append(total - len(running))
+        return "propre"
+
+    def launch(inst):
+        running.add(inst.id)
+        moves.append(inst.id)
+    db = NS(list=lambda include_archived=False: list(insts), meta_get=lambda k, d="": meta.get(k, d), meta_set=meta.__setitem__)
+    st = NS(connecte=True, age_s=lambda: 1, positions=0, phase_cloture500=False)
+    ctx = NS(cfg=NS(wine=NS(group_size=0, auto_groups=True, options=lambda: WineOptions(prefix=main))), db=db,
+             mgr=NS(is_running=lambda i: i.id in running, stop=stop, launch=launch, launched_at={}, moving=set()),
+             status=NS(read=lambda iid: st), watchdog=NS(_queue=[]))
+    return ctx, insts, add, moves, down
+
+
+def _loads(ctx, ncpu: int) -> list[int]:
+    from collections import Counter
+    c = Counter(groups.core_of(groups.group_of(Path(i.folder)), ncpu) for i in ctx.db.list())
+    return sorted((c.get(k, 0) for k in range(ncpu)), reverse=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("total, ncpu, want", [(50, 6, [9, 9, 8, 8, 8, 8]), (60, 12, [5] * 12), (50, 16, [4] * 12 + [2, 0, 0, 0])])
+async def test_serveur_neuf_creation_en_lot(tmp_path, monkeypatch, total, ncpu, want):
+    """Réinstallation puis lot de 50 : pas d'essai, chaque compte va directement à sa place, 2 créations à la fois."""
+    import asyncio
+    ctx, insts, add, moves, _ = _big_ctx(tmp_path, total, ncpu, monkeypatch)
+    assert groups.adopt_fresh(ctx.cfg, ctx.db) and groups.mode(ctx.db) == "tous"
+    assert not groups.adopt_fresh(ctx.cfg, ctx.db)
+    sem = asyncio.Semaphore(2)
+
+    async def one(k):
+        async with sem:
+            i = add(k)
+            await groups.assign(ctx.cfg, ctx.db, Path(i.folder), i.id)
+    await asyncio.gather(*(one(k) for k in range(total)))
+    assert _loads(ctx, ncpu) == want
+    assert not groups.ready_for_trial(ctx) and not groups.pending(ctx) and not groups.spread(ctx) and moves == []
+
+
+def test_serveur_avec_comptes_garde_l_essai(tmp_path, monkeypatch):
+    ctx, _, add, _, _ = _big_ctx(tmp_path, 1, 6, monkeypatch)
+    add(1)
+    assert not groups.adopt_fresh(ctx.cfg, ctx.db) and groups.mode(ctx.db) == ""
+    ctx.db.list = lambda include_archived=False: []
+    ctx.db.meta_set(groups.TRIAL_KEY, '{"fini": true, "n": 1, "comptes": {"a": {}}}')            # essai déjà fait, sans gain
+    assert not groups.adopt_fresh(ctx.cfg, ctx.db)
+    ctx.db.meta_set(groups.TRIAL_KEY, "")
+    monkeypatch.setattr(groups.os, "cpu_count", lambda: 1)                                       # un seul processeur : inutile
+    assert not groups.adopt_fresh(ctx.cfg, ctx.db)
+
+
+@pytest.mark.asyncio
+async def test_plus_de_processeurs_comptes_reequilibres(tmp_path, monkeypatch):
+    """50 comptes, serveur passé de 6 à 12 processeurs : les comptes en trop rejoignent les nouveaux, un par un."""
+    ctx, insts, add, moves, down = _big_ctx(tmp_path, 50, 6, monkeypatch)
+    ctx.db.meta_set(groups.MODE_KEY, "tous")
+    for k in range(50):
+        i = add(k)
+        await groups.assign(ctx.cfg, ctx.db, Path(i.folder), i.id)
+    assert groups.spread(ctx) == []
+    monkeypatch.setattr(groups.os, "cpu_count", lambda: 12)
+    assert _loads(ctx, 12)[6:] == [0] * 6
+    rep = await groups.rebalance(ctx, wait_s=0.1)
+    assert _loads(ctx, 12) == [5] * 6 + [4] * 5 + [0] and all(r.startswith("✅") for r in rep)
+    assert len(moves) == len(set(moves)) == 20 and max(down) == 1                                # un seul arrêté à la fois
+    assert groups.spread(ctx) == [] and await groups.rebalance(ctx, wait_s=0.1) == []            # stable : pas de va-et-vient
+
+
+@pytest.mark.asyncio
+async def test_reequilibrage_rate_remis_a_sa_place(tmp_path, monkeypatch):
+    ctx, insts, add, moves, _ = _big_ctx(tmp_path, 14, 2, monkeypatch)
+    ctx.db.meta_set(groups.MODE_KEY, "tous")
+    for k in range(14):
+        await groups.assign(ctx.cfg, ctx.db, Path(add(k).folder), f"{k}_S")
+    before = {i.id: groups.group_of(Path(i.folder)) for i in insts}
+    monkeypatch.setattr(groups.os, "cpu_count", lambda: 4)
+    ctx.status.read = lambda iid: None
+    todo = groups.spread(ctx)
+    rep = await groups.rebalance(ctx, wait_s=0)
+    assert len(todo) == 6 and len(rep) == 1 and "remis dans le n°" in rep[0]        # arrêté au premier échec
+    assert {i.id: groups.group_of(Path(i.folder)) for i in insts} == before and groups.spread(ctx) == []
+
+
+def test_ecran_virtuel_assez_de_connexions():
+    root = Path(__file__).resolve().parents[2]
+    unit = (root / "linux" / "scalpx-xvfb.service").read_text(encoding="utf-8")
+    assert "-maxclients 2048" in unit and "LimitNOFILE=8192" in unit

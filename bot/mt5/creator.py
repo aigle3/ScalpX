@@ -272,6 +272,8 @@ class InstanceCreator:
         err = self.precheck(login, server)
         if err:
             return CreateResult(False, err)
+        from . import groups
+        groups.adopt_fresh(self.cfg, self.db)             # Bot 4.35.0 : serveur neuf : réparti par processeur dès le 1er compte
         iid = make_id(login, server)
         dest = self.cfg.paths.instances / iid
         inst = Instance(iid, int(login), server, alias[:32], str(dest), int(time.time()), "", EN_CREATION)

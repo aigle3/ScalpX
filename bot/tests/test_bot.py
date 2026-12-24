@@ -2429,3 +2429,30 @@ async def test_groupes_appliques_sans_bouton(svc, monkeypatch, apres, mode):
     await app.j_groups(None)
     assert await _until(lambda: ran == [1] and not router.groups_busy())
     assert groups.mode(ctx.db) == mode and f"200 s → {apres} s" in sender.sent[-1][1]
+
+
+def test_message_trop_long_coupe_proprement():
+    """Bot 4.35.0 : 60 comptes : un message de plus de 4096 caractères était refusé en entier par Telegram."""
+    long = "🖥 <b>Lancement</b>\n" + "\n".join(f"<b>C{k}</b> : " + "x" * 140 for k in range(60))
+    out = render.fit(long)
+    assert len(out) <= 4000 and out.count("<b>") == out.count("</b>") and "lignes)" in out.rsplit("\n", 1)[1]
+    pre = render.fit("<pre>" + "ligne\n" * 2000 + "</pre>")
+    assert pre.count("<pre>") == pre.count("</pre>") == 1
+    assert render.fit("<b>court</b>") == "<b>court</b>"
+
+
+@pytest.mark.asyncio
+async def test_60_comptes_dans_les_limites_de_telegram(svc):
+    """Tous les écrans atteints par boutons : 100 boutons au plus, 4096 caractères au plus."""
+    import re
+    ctx, sender, dash, router, notifier, ea, conf = svc
+    st = ctx_stack(svc)
+    insts = [seed(st, 70000000 + k, "Demo-Server 1") for k in range(60)]
+    for i in insts:
+        write_statut(ctx, i.id)
+    await dash.refresh(force=True)
+    for d in ("d:home", "d:list", "d:term", "d:reports", "d:srv"):
+        await router.on_callback(d, sender.sent[0][0])
+    for text, kb in sender.msgs.values():
+        assert sum(len(r) for r in kb or []) <= 100
+        assert len(re.sub("<[^>]+>", "", render.fit(text))) <= 4096
