@@ -311,8 +311,6 @@ class Router:
         elif sub == "dem":                                      # Bot 4.31.0 : ⏱ derniers démarrages mesurés
             await self.send_launch_report()
             return ""
-        elif sub == "grp":                                      # Bot 4.33.0 : 🍷 groupes Wine de 4 terminaux
-            return await self._groups_cb(p[2] if len(p) > 2 else "")
         elif sub == "bkp":                                      # Bot 4.2.0 : ☁️ écran Sauvegarde
             self.dash.goto("bkp")
         elif sub == "bknever":
@@ -1345,25 +1343,9 @@ class Router:
             self._bg(self.send_launch_report(t_begin))
         return good
 
-    async def _groups_cb(self, act: str) -> str:
-        """Bot 4.33.0 : 🍷 démarrage rapide : essai sur 4 comptes, puis étendre à tous ou revenir comme avant."""
-        from mt5 import groups
-        if act and (self.groups_busy() or self.ctx.deploy.running or self.building or self.installing):
-            return "⏳ Une autre opération est en cours : réessaie dans quelques minutes."
-        if act == "go" and groups.mode(self.ctx.db) == "":
-            self.ctx.db.add_action("", "GROUPES WINE : ESSAI", True, "")
-            self._trial = asyncio.get_running_loop().create_task(self._guard(self._run_trial()))
-            return "🍷 Essai lancé"
-        if act in ("all", "off"):
-            groups.FAILED.clear()
-            self.ctx.db.meta_set(groups.MODE_KEY, "tous" if act == "all" else "")
-            self.ctx.db.add_action("", "GROUPES WINE : " + ("TOUS LES COMPTES" if act == "all" else "RETOUR"), True, "")
-            await self.sender.send(self.chat_id, "🍷 " + ("Tous les comptes passent en groupes de 4" if act == "all" else
-                                   "Retour à un seul environnement Wine") + " : un compte à la fois, début dans 5 min au plus.", None, True)
-            return ""
-        text, kb = groups.screen(self.ctx, self.groups_busy())
-        await self.sender.send(self.chat_id, text, kb, True)
-        return ""
+    def start_groups_trial(self) -> None:
+        """Bot 4.34.0 : 🍷 groupes Wine appliqués sans bouton : essai mesuré sur 4 comptes, puis tous (ou retour) selon le gain."""
+        self._trial = asyncio.get_running_loop().create_task(self._guard(self._run_trial()))
 
     def groups_busy(self) -> bool:
         """Essai ou déplacement de comptes entre environnements Wine en cours."""
@@ -1381,8 +1363,7 @@ class Router:
                 return
             mid = await self.sender.send(self.chat_id, text, None, True)
         await groups.run_trial(self.ctx, say)
-        text, kb = groups.screen(self.ctx)
-        await self.sender.send(self.chat_id, text, kb, False)
+        await self.sender.send(self.chat_id, groups.decide(self.ctx), [[("✖ Fermer", "d:close")]], False)
 
     async def send_launch_report(self, since: float | None = None) -> None:
         """Bot 4.31.0 : ⏱ durée des démarrages et cause mesurée. since : ceux d'un lancement groupé qui vient de finir (attend la

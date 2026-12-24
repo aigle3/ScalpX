@@ -110,7 +110,7 @@ PKGDIR=$(cat /etc/scalpx/paquet 2>/dev/null)
 if [ -n "$PKGDIR" ] && [ -f "$PKGDIR/linux/install.sh" ] && [ -f "$PKGDIR/bot/main.py" ]; then
     efface "$PKGDIR"                                      # ex. ~/scalpx-paquet (jamais un autre dossier)
 fi
-efface /etc/sudoers.d/scalpx /etc/modules-load.d/scalpx-ntsync.conf /etc/udev/rules.d/60-scalpx-ntsync.rules \
+efface /etc/sudoers.d/scalpx /etc/needrestart/conf.d/scalpx.conf /etc/modules-load.d/scalpx-ntsync.conf /etc/udev/rules.d/60-scalpx-ntsync.rules \
        /usr/local/sbin/scalpx-root-update /etc/scalpx
 udevadm control --reload 2>/dev/null
 rm -rf /var/log/scalpx-root-update.log /var/log/scalpx-installation.log /tmp/mt5setup.exe /tmp/webview2.exe /tmp/rf5setup.exe /root/scalpx-paquet.*

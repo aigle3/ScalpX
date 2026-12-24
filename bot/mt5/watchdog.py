@@ -57,6 +57,7 @@ class Watchdog:
         self._np_flag: dict[str, str] = {}               # « RELANCE » (attend le retour des prix) ou « LIMITE » (signalée)
         self._flat_since: dict[str, float] = {}           # Bot 4.15.0 : compte au seuil d'arrêt sans rien d'ouvert depuis…
         self._probe: dict[str, float] = {}                # compte garé relancé pour vérifier le retrait : heure de relance
+        self._queue: list[str] = []                      # Bot 4.34.0 : terminaux à relancer, launch_group à la fois
         self._live_since: dict[tuple, float] = {}        # Bot 4.14.1 : (symbole, serveur) → depuis quand ce flux reçoit des prix
 
     def _tick_age(self, st, now: float) -> float | None:
@@ -131,6 +132,8 @@ class Watchdog:
             limit = max(limit, self.cfg.timing.muet_load_s)
         if limit <= 0 or muet_for <= limit:
             return
+        if not self._room(time.time()) and not loading:  # Bot 4.34.0 : d'autres chargent : l'arrêter ajouterait un démarrage de plus
+            return
         if self.can_restart(inst.id, now):
             self._restarts[inst.id].append(now)
             n = len(self._restarts[inst.id])
@@ -155,21 +158,58 @@ class Watchdog:
         return len(q) < self.cfg.timing.restarts_per_hour
 
     async def startup_launch(self) -> list[str]:
-        """Au démarrage du bot : relance ÉCHELONNÉE des seules instances DEMARRE
-        (et MAINTENANCE d'un déploiement interrompu : elles tradaient avant le redémarrage)."""
-        launched: list[str] = []
+        """Au démarrage du bot : relance des seules instances DEMARRE (et MAINTENANCE d'un déploiement interrompu : elles
+        tradaient avant le redémarrage), mises en file : launch_group à la fois, la suite à chaque passage. Renvoie leur liste."""
         if self.db.meta_get("weekend") == "1":           # Bot 4.21.0 : 🌙 week-end en cours : relance à la fin du week-end
-            return launched
+            return []
+        await self._renew_wine()
+        self._queue = []
         for inst in self.db.list(states=(DEMARRE, MAINTENANCE)):
             if not self.mgr.folder_ok(inst):
                 await self.alert(inst.id, "DOSSIER", f"📁 Dossier introuvable pour {inst.label} ({inst.id}) : non recréé automatiquement.", 2)
                 continue
             if self.mgr.is_running(inst):
                 continue
-            self.mgr.launch(inst, by_bot=False)                  # relance par le watchdog : notifiée (Bot 4.8.5)
-            launched.append(inst.id)
+            self._queue.append(inst.id)
+        queued = list(self._queue)
+        await self._drain()
+        return queued
+
+    async def _renew_wine(self) -> None:
+        """Bot 4.34.0 : écran virtuel relancé après Wine → Wine arrêté en entier, terminaux relancés 2 par 2 ensuite."""
+        renew = getattr(self.mgr.procs, "renew_wine", None)
+        if renew is None:
+            return
+        try:
+            n = await asyncio.to_thread(renew)
+        except Exception:
+            log.exception("remise à neuf de Wine")
+            return
+        if n:
+            log.warning("écran virtuel relancé après Wine : Wine arrêté pour repartir à neuf (%d)", n)
+            self._queue = [i.id for i in self.db.list(states=(DEMARRE,)) if self.mgr.folder_ok(i) and not self.mgr.is_running(i)]
+            await self.alert("", "WINE", "🍷 L'écran virtuel a redémarré : Wine est remis à neuf, les terminaux reviennent 2 par 2.", 2)
+
+    # ---- Bot 4.34.0 : jamais plus de launch_group terminaux en chargement à cause d'une relance automatique.
+    # Mesuré le 24/12 (6 cœurs) : 24 terminaux relancés ensemble après un redémarrage du système → 45 démarrages sur 50
+    # n'aboutissaient pas, puis étaient relancés, encore ensemble.
+    def _loading(self, now: float) -> int:
+        """Terminaux lancés dont l'EA n'a encore rien écrit (au-delà de muet_load_s, un terminal bloqué ne retient plus la file)."""
+        lim = self.cfg.timing.muet_load_s or 900
+        return sum(1 for i in self.db.list() if now - self.mgr.launched_at.get(i.id, 0.0) < lim
+                   and self.mgr.is_running(i) and self.status.read(i.id) is None)
+
+    def _room(self, now: float) -> bool:
+        return self._loading(now) < max(1, int(self.cfg.timing.launch_group))
+
+    async def _drain(self) -> None:
+        """Lance les premiers de la file tant qu'il reste de la place."""
+        while self._queue and self._room(time.time()):
+            inst = self.db.get(self._queue.pop(0))
+            if inst is None or inst.desired_state not in (DEMARRE, MAINTENANCE) or self.mgr.is_running(inst):
+                continue                                 # arrêté, supprimé ou déjà relancé entre-temps
+            self.mgr.launch(inst, by_bot=False)          # relance par le watchdog : notifiée (Bot 4.8.5)
             await asyncio.sleep(self.cfg.timing.launch_stagger_s)
-        return launched
 
     # ---- Bot 4.15.0 : terminal « garé » au seuil d'arrêt (CPU libéré), relancé après le retrait -------------------------------------
     # Bot 4.17.0 : aussi garé quand le capital est insuffisant (solde < seuil de reprise, rien d'ouvert) : 🟧, relancé
@@ -302,6 +342,8 @@ class Watchdog:
         now = time.time()
         if self.db.meta_get("weekend") == "1":           # Bot 4.21.0 : 🌙 week-end : rien n'est relancé ni surveillé
             return
+        await self._renew_wine()
+        await self._drain()                              # Bot 4.34.0 : suite des relances en attente
         try:
             await self.park_tick(now)                    # Bot 4.15.0
         except Exception:
@@ -323,6 +365,8 @@ class Watchdog:
                 continue
             running = self.mgr.is_running(inst)
             if not running:
+                if inst.id in self._queue or not self._room(time.time()):
+                    continue                             # Bot 4.34.0 : son tour viendra (pas compté comme une relance)
                 if self.can_restart(inst.id, now):
                     self._restarts[inst.id].append(now)
                     n = len(self._restarts[inst.id])
@@ -331,6 +375,8 @@ class Watchdog:
                     await self.alert(inst.id, "RELANCE", f"🔴 Terminal de {inst.label} absent : relancé ({n}/{self.cfg.timing.restarts_per_hour} cette heure).", 2)
                 elif self._flagged.get(inst.id) != "LIMITE":
                     self._flagged[inst.id] = "LIMITE"
+                    log.warning("%s : terminal absent, limite de relances atteinte (%d par heure)", inst.label,
+                                self.cfg.timing.restarts_per_hour)
                     await self.alert(inst.id, "LIMITE", f"🔴 {inst.label} : {self.cfg.timing.restarts_per_hour} relances en 1 h, je n'insiste plus. Intervention requise.", 2)
                 continue
             if self._flagged.get(inst.id) in ("LIMITE", "DOSSIER"):

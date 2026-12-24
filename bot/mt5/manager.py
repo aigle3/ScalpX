@@ -58,6 +58,8 @@ class InstanceManager:
         if by_bot:
             self.db.meta_set(f"bot_start_{inst.id}", str(int(time.time())))
         self.status.remove(inst.id)
+        if self.cmdq.cancel(inst.id, "FERMER_TERMINAL"):      # Bot 4.34.0 : ordre d'arrêt jamais lu par l'ancien terminal
+            log.warning("terminal %s : ancien ordre d'arrêt non lu, supprimé avant le lancement", inst.id)
         self.ensure_profile(inst)
         if ini is None:
             ini = write_run_ini(Path(inst.folder), build_run_ini(inst.login, inst.server, self.cfg.mt5.ea_name, self.cfg.mt5.set_name,

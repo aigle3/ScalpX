@@ -30,6 +30,8 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 GROUP_FILE = "wine_groupe.txt"
 _LOCK: asyncio.Lock | None = None
+TRIES = 3                                # essais au plus (un redémarrage du bot pendant l'essai l'interrompt)
+GAIN = 0.7                               # étendu à tous si la durée tombe à 70 % ou moins
 GROUP = 4                                # terminaux par environnement (et par processeur)
 MODE_KEY, TRIAL_KEY = "wine_groups", "wine_essai"
 FAILED: set[str] = set()                 # pas connectés dans un groupe, remis dans le principal : pas réessayés avant le prochain démarrage du bot
@@ -410,7 +412,7 @@ async def run_trial(ctx, say, wait_s: float = 900.0) -> dict:
     Un par un : un seul terminal démarre à la fois, avant comme après. Un compte qui ne se connecte pas revient au principal."""
     db = ctx.db
     insts = trial_accounts(ctx)
-    res: dict = {"comptes": {i.id: {} for i in insts}, "fini": False, "erreur": ""}
+    res: dict = {"comptes": {i.id: {} for i in insts}, "fini": False, "erreur": "", "n": trial(db).get("n", 0) + 1}
 
     def save() -> None:
         db.meta_set(TRIAL_KEY, json.dumps(res))
@@ -448,8 +450,6 @@ async def run_trial(ctx, say, wait_s: float = 900.0) -> dict:
         res["erreur"] = str(exc)
     res["fini"] = True
     save()
-    if not counts([Path(i.folder) for i in db.list()]):       # personne dans le groupe : retour normal (environnement effacé)
-        db.meta_set(MODE_KEY, "")
     log.info("essai des groupes : %s", res)
     return res
 
@@ -481,44 +481,51 @@ def trial_gain(res: dict) -> tuple[float, float] | None:
     return (median(a for a, _ in both), median(b for _, b in both)) if len(both) >= 2 else None
 
 
-def screen(ctx, busy: bool = False) -> tuple[str, list]:
-    """Écran « 🍷 Démarrage rapide » : explication, résultat de l'essai, boutons selon l'état."""
+def ready_for_trial(ctx) -> bool:
+    """Essai à lancer maintenant ? Pas encore fait, serveur au calme (aucun terminal en chargement, presque tous connectés)."""
+    from core import weekend as wk
+    from storage.db import DEMARRE
+    cfg, db = ctx.cfg, ctx.db
+    if not getattr(cfg.wine, "auto_groups", False) or size(cfg, db) > 0 or wk.active(db):
+        return False
+    res = trial(db)
+    if res.get("fini") or res.get("n", 0) >= TRIES:
+        if mode(db) == "essai":                            # interrompu trop souvent : tout le monde revient au principal
+            db.meta_set(MODE_KEY, "")
+        return False
+    if mode(db) == "essai":                                # interrompu : retour au principal d'abord (même passage que d'habitude)
+        db.meta_set(MODE_KEY, "")
+        return False
+    if any(leftovers(cfg, db)) or not prefix_ready(cfg.wine.options().prefix_path()):
+        return False
+    want = [i for i in db.list() if i.desired_state == DEMARRE]
+    sts = [ctx.status.read(i.id) for i in want]
+    if any(st is None for st in sts) or (ctx.watchdog is not None and ctx.watchdog._queue):
+        return False                                       # un terminal charge encore
+    online = sum(st.connecte and st.age_s() < 60 for st in sts)
+    return online >= GROUP and online >= 0.8 * len(want)
+
+
+def decide(ctx) -> str:
+    """Après l'essai : étendre à tous si le gain est réel, sinon revenir. Renvoie le compte rendu pour Telegram."""
     from html import escape
-    m, res = mode(ctx.db), trial(ctx.db)
-    names = {i.id: i.label for i in ctx.db.list(include_archived=True)}
-    lines = ["🍷 <b>Démarrage rapide (groupes de 4)</b>", "",
-             f"Chaque groupe de {GROUP} terminaux a son propre moteur Wine, sur le même processeur que lui : MT5 et Wine "
-             "échangent beaucoup plus vite."]
-    kb: list = []
-    if res:
-        lines += ["", "<b>Dernier essai</b> (lancement → connecté)"]
-        f = lambda v: f"{v:.0f} s" if v else "?"                                              # noqa: E731
-        for iid, c in res["comptes"].items():
-            lines.append(f"{escape(names.get(iid, iid))} : {f(c.get('avant'))} → "
-                         + ("↩️ pas connecté dans le groupe, remis comme avant" if c.get("echec") else f(c.get("groupe"))))
-        gain = trial_gain(res)
-        if gain:
-            a, b = gain
-            lines.append(f"Médiane : <b>{a:.0f} s → {b:.0f} s</b>. "
-                         + ("✅ Nettement plus rapide : à étendre." if b <= 0.7 * a else
-                            "➖ Gain trop faible : autant revenir comme avant."))
-        if res.get("attache", True) is not True:              # essai faussé : le dire plutôt que conclure
-            lines.append("⚠️ Le moteur Wine du groupe n'était pas sur le bon processeur : mesure à ne pas prendre en compte.")
-        if res.get("erreur"):
-            lines.append("⚠️ " + escape(res["erreur"]))
-    lines.append("")
-    if busy:
-        lines.append("⏳ Déplacement des comptes en cours : un message suit l'avancement.")
-    elif m == "tous":
-        lines.append(summary(ctx.cfg, ctx.db))
-        kb = [[("↩️ Revenir comme avant", "d:grp:off")]]
-    elif m == "essai":
-        if not res.get("fini"):
-            lines.append("⚠️ Essai interrompu (redémarrage du bot).")
-        lines.append("Les comptes de l'essai restent dans leur groupe jusqu'à ton choix.")
-        kb = [[("✅ Étendre à tous les comptes", "d:grp:all")], [("↩️ Revenir comme avant", "d:grp:off")]]
-    else:
-        lines.append(f"L'essai prend {GROUP} comptes connectés, sans position si possible, et compare leur temps de démarrage "
-                     f"avant et après. Chacun redémarre 3 fois, un par un. Les autres comptes ne sont pas touchés.")
-        kb = [[(f"▶️ Lancer l'essai sur {GROUP} comptes", "d:grp:go")]]
-    return "\n".join(lines), kb + [[("✖ Fermer", "d:close")]]
+    db, res = ctx.db, trial(ctx.db)
+    names = {i.id: i.label for i in db.list(include_archived=True)}
+    f = lambda v: f"{v:.0f} s" if v else "?"                                                  # noqa: E731
+    lines = ["🍷 <b>Terminaux et processeurs</b> : essai sur " + str(len(res.get("comptes", {}))) + " comptes", ""]
+    for iid, c in res.get("comptes", {}).items():
+        lines.append(f"{escape(names.get(iid, iid))} : {f(c.get('avant'))} → "
+                     + ("pas connecté, remis comme avant" if c.get("echec") else f(c.get("groupe"))))
+    gain = trial_gain(res)
+    bad = any(c.get("echec") or not c.get("groupe") for c in res.get("comptes", {}).values())
+    ok = bool(gain and gain[1] <= GAIN * gain[0] and not bad and res.get("attache") is True and not res.get("erreur"))
+    if gain:
+        lines.append(f"Démarrage médian : <b>{gain[0]:.0f} s → {gain[1]:.0f} s</b>")
+    if res.get("erreur"):
+        lines.append("⚠️ " + escape(res["erreur"]))
+    if res.get("comptes") and res.get("attache") is not True:
+        lines.append("⚠️ Le moteur Wine du groupe n'était pas sur le bon processeur : essai non valable.")
+    db.meta_set(MODE_KEY, "tous" if ok else "")
+    lines += ["", "✅ Gain confirmé : les autres comptes suivent, un par un. Rien à faire." if ok else
+              "↩️ Gain insuffisant ou compte en échec : tout reste comme avant. Rien à faire."]
+    return "\n".join(lines)

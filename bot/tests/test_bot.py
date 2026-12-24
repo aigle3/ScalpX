@@ -2408,28 +2408,24 @@ async def test_terminal_attache_a_un_coeur_seulement_une_fois_l_ea_charge(svc, m
 
 
 @pytest.mark.asyncio
-async def test_boutons_demarrage_rapide(svc, monkeypatch):
-    """Bot 4.33.0 : 🍷 rien ne démarre à l'ouverture de l'écran ; essai, puis étendre ou revenir ; refusé si occupé."""
+@pytest.mark.parametrize("apres, mode", [(60, "tous"), (180, "")])
+async def test_groupes_appliques_sans_bouton(svc, monkeypatch, apres, mode):
+    """Bot 4.34.0 : l'essai part seul ; étendu à tous si le gain est réel, sinon tout reste comme avant."""
+    import json
+    from types import SimpleNamespace as NS
+    from bot import app
     from mt5 import groups
     ctx, sender, dash, router, notifier, ea, conf = svc
-    gate, ran = asyncio.Event(), []
+    ran = []
 
     async def fake(c, say, wait_s=900.0):
         ran.append(1)
-        await say("🍷 en cours")
-        await gate.wait()
         c.db.meta_set(groups.MODE_KEY, "essai")
-        c.db.meta_set(groups.TRIAL_KEY, '{"comptes": {"1_A": {"avant": 200, "groupe": 180}, "2_A": {"avant": 190, "groupe": 185}}, "fini": true}')
+        c.db.meta_set(groups.TRIAL_KEY, json.dumps({"comptes": {k: {"avant": 200, "groupe": apres} for k in "ab"},
+                                                    "fini": True, "attache": True, "erreur": ""}))
     monkeypatch.setattr(groups, "run_trial", fake)
-    await router.on_callback("d:grp")
-    assert ran == [] and "d:grp:go" in str(sender.sent[-1])
-    await router.on_callback("d:grp:go")
-    assert await _until(lambda: ran == [1]) and router.groups_busy()
-    assert "en cours" in await router.on_callback("d:grp:all") and groups.mode(ctx.db) == ""
-    gate.set()
-    assert await _until(lambda: not router.groups_busy())
-    assert "Gain trop faible" in sender.sent[-1][1] and "d:grp:off" in str(sender.sent[-1])
-    await router.on_callback("d:grp:all")
-    assert groups.mode(ctx.db) == "tous"
-    await router.on_callback("d:grp:off")
-    assert groups.mode(ctx.db) == ""
+    monkeypatch.setattr(groups, "ready_for_trial", lambda c: not ran)
+    monkeypatch.setattr(app, "svc", lambda c: NS(cfg=ctx.cfg, ctx=ctx, router=router, sender=sender, chat_id=1))
+    await app.j_groups(None)
+    assert await _until(lambda: ran == [1] and not router.groups_busy())
+    assert groups.mode(ctx.db) == mode and f"200 s → {apres} s" in sender.sent[-1][1]

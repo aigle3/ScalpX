@@ -20,8 +20,10 @@ UID = os.getuid()                   # les terminaux tournent sous l'utilisateur 
 def own_procs(*attrs: str):
     """Processus de l'utilisateur du bot seulement (les terminaux Wine sont lancés par lui) : parcours bien plus court,
     et seuls ces processus ont une ligne de commande et un dossier courant lisibles."""
-    for p in psutil.process_iter(["uids", *attrs]):
+    for p in psutil.process_iter(["uids", "status", *attrs]):
         u = p.info.get("uids")
+        if p.info.get("status") == psutil.STATUS_ZOMBIE:        # Bot 4.34.0 : terminé, pas encore effacé par le système
+            continue
         if u is None or u.real == UID:
             yield p
 
@@ -46,6 +48,7 @@ class PsutilProcesses:
         self._running: set[str] = set()
         self._running_at = 0.0
         self._names: set[str] = set()                 # noms d'exécutables suivis (terminal64.exe)
+        self._children: list[subprocess.Popen] = []   # Bot 4.34.0 : lancés par ce bot, à libérer une fois terminés
         self._pid_exe: dict[tuple[int, str], str | None] = {}   # Bot 3.10.0 : (pid, nom) → chemin déjà lu (pas rouvert à chaque parcours)
         from .wine import WineOptions
         self.wine = wine or WineOptions()             # préfixe, écran virtuel, WebView2
@@ -78,6 +81,8 @@ class PsutilProcesses:
             self._running_at = 0.0                     # nouveau nom suivi : parcours complet tout de suite
         if now - self._running_at > self.CACHE_S:
             t0 = time.monotonic()
+            # Bot 4.34.0 : un terminal mort restait « zombie » (jamais libéré) et était cru en marche jusqu'au lancement suivant
+            self._children = [c for c in self._children if c.poll() is None]
             exes: set[str] = set()
             seen: dict[tuple[int, str], str | None] = {}
             for p in own_procs("name"):
@@ -152,6 +157,7 @@ class PsutilProcesses:
         proc = subprocess.Popen(args, cwd=str(Path(exe).parent), env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 close_fds=True, **extra)
+        self._children.append(proc)
         log.info("terminal lancé : %s (pid %s)%s", Path(exe).parent.name, proc.pid, " avec /config" if ini else "")
         self._invalidate()
         return proc.pid
@@ -183,6 +189,45 @@ class PsutilProcesses:
         except Exception as exc:
             log.warning("environnement Wine du terminal : %s", exc)
         return [self.wine.cmd, str(exe), *conv], w.env(opts), {"start_new_session": True}
+
+    def stale_wineservers(self) -> list[psutil.Process]:
+        """Bot 4.34.0 : wineservers plus anciens que l'écran virtuel (Xvfb relancé après eux)."""
+        x, servers = [], []
+        for p in own_procs("name", "create_time"):
+            name = (p.info.get("name") or "").lower()
+            if name == "xvfb":
+                x.append(p.info.get("create_time") or 0.0)
+            elif name == "wineserver":
+                servers.append(p)
+        return [p for p in servers if x and (p.info.get("create_time") or 0.0) < max(x) - 1.0]
+
+    def renew_wine(self) -> int:
+        """Écran virtuel relancé après Wine : le bureau Wine commun a disparu et les terminaux lancés ensuite se ferment entre
+        eux (24/12). Wine est arrêté en entier ; le prochain lancement repart à neuf. Renvoie le nombre de wineservers arrêtés."""
+        stale = self.stale_wineservers()
+        if not stale:
+            return 0
+        from .groups import existing_groups, group_prefix
+        from .wine import env as wine_env
+        from dataclasses import replace
+        main = self.wine.prefix_path()
+        exe = shutil.which("wineserver") or "wineserver"
+        for pre in [main, *(group_prefix(main, n) for n in existing_groups(main))]:
+            if any(wineserver_of(p, pre) for p in stale):
+                try:                                          # ferme proprement tous les programmes de ce préfixe
+                    subprocess.run([exe, "-k"], env=wine_env(replace(self.wine, prefix=pre)), timeout=30,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    log.warning("wineserver -k : %s", exc)
+        _, alive = psutil.wait_procs(stale, timeout=10)
+        for p in alive:
+            try:
+                p.kill()
+            except psutil.Error:
+                pass
+        psutil.wait_procs(alive, timeout=5)
+        self._invalidate()
+        return len(stale)
 
     def companions(self, exe: Path) -> list[psutil.Process]:
         """Bot 3.21.0 : processus annexes d'un terminal (WebView2 / Edge…) qui citent son dossier. Sous Wine ils

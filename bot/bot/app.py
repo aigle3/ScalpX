@@ -665,7 +665,8 @@ async def j_groups(context: ContextTypes.DEFAULT_TYPE) -> None:
     if s.ctx.deploy.running or s.router.building or s.router.installing:
         return
     on = groups.size(cfg, s.ctx.db) > 0
-    if groups.mode(s.ctx.db) == "essai" and not on:             # Bot 4.33.0 : essai en attente d'un choix : rien ne bouge
+    if groups.ready_for_trial(s.ctx):                           # Bot 4.34.0 : 4 comptes d'abord, puis tous si le gain est réel
+        s.router.start_groups_trial()
         return
     if on:
         if not groups.pending(s.ctx):

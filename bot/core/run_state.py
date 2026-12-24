@@ -97,7 +97,7 @@ def cause(prev: dict | None, now: float | None = None, log: Path = APT_LOG) -> s
         pk = maj_apt(fin - 900, fin + 120, log)
         if pk:
             noms = ", ".join(pk[:4]) + (f" et {len(pk) - 4} autre(s)" if len(pk) > 4 else "")
-            return (f"relancé par Ubuntu après ses mises à jour automatiques ({noms}) : normal, les terminaux "
-                    "n'ont pas été touchés")
-        return "arrêté par le système (redémarrage du service ou du VPS) : terminaux non touchés"
+            return (f"relancé par Ubuntu après ses mises à jour automatiques ({noms}) ; si l'écran virtuel a été relancé "
+                    "aussi, les terminaux fermés reviennent 2 par 2")
+        return "arrêté par le système (redémarrage du service ou du VPS)"
     return ""

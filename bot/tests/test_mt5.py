@@ -647,9 +647,10 @@ def test_detection_nouvelle_compilation_une_seule_fois(stack):
     assert detect_new_build(cfg, db) is not None                     # nouvelle compilation → nouvelle proposition
 
 
-def test_verrou_remplace_l_ancien_bot():
+def test_verrou_remplace_l_ancien_bot(monkeypatch):
     import socket, threading, time as _t
     import main as m
+    monkeypatch.setattr(m, "_safety_exit", lambda *a: None)          # sinon os._exit(0) 25 s plus tard : fin des tests sans bilan, code 0
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -1088,3 +1089,132 @@ async def test_garage_capital_insuffisant_apres_perte(stack, monkeypatch):
     await wd.park_tick(p + 2000)
     await wd.park_tick(p + 3000)
     assert len(stops) == 2
+
+
+@pytest.mark.asyncio
+async def test_relances_automatiques_deux_a_la_fois(stack):
+    """Bot 4.34.0 : après un redémarrage du système, jamais plus de launch_group terminaux en chargement ; attente non comptée."""
+    from types import SimpleNamespace as NS
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    cfg.timing.launch_group = 2
+    insts = [seed(stack, i, "Demo-Server 1", running=False) for i in range(1, 7)]
+    charges = set()
+    status.read = lambda iid: NS(age_s=lambda now=None: 0.0) if iid in charges else None
+    al = Alerts()
+    wd = Watchdog(cfg, db, mgr, status, al)
+    assert len(await wd.startup_launch()) == 6 and len(procs.launches) == 2          # 6 en file, 2 lancés
+    await wd._drain()
+    assert len(procs.launches) == 2
+    first = procs.launches[0][0]
+    charges.add(next(i.id for i in insts if Path(i.folder).name == first))
+    db.set_desired(insts[2].id, ARRETE)                                              # arrêté pendant l'attente : jamais relancé
+    await wd._drain()
+    assert len(procs.launches) == 3 and Path(insts[2].folder).name not in [x[0] for x in procs.launches]
+    charges.update(i.id for i in insts)
+    await wd._drain()
+    assert len(procs.launches) == 5 and wd._queue == []
+    # hors démarrage du bot : tous disparus d'un coup → 2 relances, les autres attendent sans être comptés
+    status.read = lambda iid: None
+    procs.running.clear()
+    procs.launches.clear()
+    mgr.launched_at.clear()
+    await wd.tick()
+    assert len(procs.launches) == 2 and sum(len(q) for q in wd._restarts.values()) == 2
+
+
+@pytest.mark.asyncio
+async def test_ordre_d_arret_non_lu_ne_referme_pas_le_terminal_suivant(stack):
+    """Bot 4.34.0 (24/12) : arrêté en plein chargement, l'EA n'a pas lu FERMER_TERMINAL ; relancé, il se refermait en 4 s."""
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    inst = seed(stack)
+    status.remove(inst.id)                                           # EA pas encore chargé (aucun faux EA démarré)
+    assert await mgr.stop(inst) == "kill"
+    assert list(cmdq.common.glob(f"cmd_{inst.id}_*.json"))           # l'ordre est resté
+    other = cmdq.send(inst.id, "STATUT")
+    mgr.launch(inst)
+    assert list(cmdq.common.glob(f"cmd_{inst.id}_*.json")) == [cmdq.cmd_path(inst.id, other)]   # seul l'ordre d'arrêt part
+
+
+def test_terminal_mort_non_libere_n_est_plus_cru_en_marche(tmp_path):
+    """Bot 4.34.0 : processus fils terminé (zombie) : vu absent sans attendre un autre lancement."""
+    import time
+    from mt5.procs import PsutilProcesses
+    from mt5.wine import WineOptions
+    fake = tmp_path / "wine"
+    fake.write_text('#!/bin/sh\nexec sleep 1.5\n')
+    fake.chmod(0o755)
+    exe = tmp_path / "inst" / "terminal64.exe"
+    exe.parent.mkdir()
+    exe.write_text("")
+    p = PsutilProcesses(WineOptions(cmd=str(fake), prefix=tmp_path / ".wine"))
+    p.CACHE_S = 0
+    pid = p.launch(exe)
+    p._pid_exe[(pid, "sleep")] = str(exe)                              # chemin déjà lu (mémorisé) pendant qu'il tournait
+    time.sleep(0.4)
+    assert p.is_running(exe)
+    time.sleep(1.8)
+    assert not p.is_running(exe)
+
+
+def test_wine_remis_a_neuf_si_l_ecran_virtuel_est_plus_recent(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import time
+    from mt5.procs import PsutilProcesses, server_dir
+    from mt5.wine import WineOptions
+    main = tmp_path / ".wine"
+    main.mkdir()
+    d = tmp_path / server_dir(main)
+    d.mkdir()
+
+    def fake(name):
+        return subprocess.Popen([sys.executable, "-c", f"import ctypes, time; ctypes.CDLL(None).prctl(15, b'{name}', 0, 0, 0); "
+                                 "time.sleep(60)"], cwd=d)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "wineserver").write_text(f'#!/bin/sh\necho "$1 $WINEPREFIX" >> {tmp_path}/appels\n')
+    (bindir / "wineserver").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{__import__('os').environ['PATH']}")
+    monkeypatch.setattr("mt5.procs.psutil.wait_procs", lambda ps, timeout=0: ([], ps))
+    procs = PsutilProcesses(WineOptions(prefix=main))
+    ps = [fake("Xvfb")]
+    try:
+        time.sleep(1.6)
+        ps.append(fake("wineserver"))
+        time.sleep(0.6)
+        assert procs.renew_wine() == 0                                 # ordre normal : rien
+        time.sleep(1.2)
+        ps.append(fake("Xvfb"))                                        # écran virtuel relancé après Wine
+        time.sleep(0.6)
+        assert procs.renew_wine() == 1
+        assert (tmp_path / "appels").read_text().strip() == f"-k {main}"
+        assert ps[1].wait(5) != 0                                      # toujours là après « -k » : arrêté de force
+        assert procs.renew_wine() == 0                                 # pas de boucle
+    finally:
+        for p in ps:
+            p.kill()
+
+
+@pytest.mark.asyncio
+async def test_apres_remise_a_neuf_de_wine_tous_en_file(stack):
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    cfg.timing.launch_group = 2
+    for i in range(1, 6):
+        seed(stack, i, "Demo-Server 1")
+    status.read = lambda iid: None
+    left = [1]
+
+    def renew():
+        if not left:
+            return 0
+        left.clear()
+        procs.running.clear()                                          # Wine arrêté : tous les terminaux fermés
+        return 1
+    procs.renew_wine = renew
+    procs.launches.clear()
+    mgr.launched_at.clear()
+    al = Alerts()
+    wd = Watchdog(cfg, db, mgr, status, al)
+    await wd.tick()
+    assert len(procs.launches) == 2 and len(wd._queue) == 3
+    assert [k for _, k, _, _ in al.items] == ["WINE"] and not any(wd._restarts.values())   # pas compté, pas d'alerte par compte

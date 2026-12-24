@@ -32,7 +32,7 @@ Un seul VPS Ubuntu · un terminal MT5 par compte · un bot Telegram central · z
 |---|---|
 | 🤖 **Un bot pour tous les comptes** | Ajoute, démarre, arrête, règle et surveille chaque compte MT5 par boutons Telegram. |
 | 🖥 **Un seul serveur Ubuntu** | MT5 tourne sous Wine, sans écran (Xvfb) ; tout redémarre seul après un reboot. |
-| ⚡ **Wine allégé** | ntsync (synchronisation par le noyau) activé si disponible, mise à jour Microsoft Edge coupée, écran virtuel léger (1024×600, 16 bits), chaque terminal attaché à un seul processeur (bien moins de temps système sous Wine) : moins de CPU. |
+| ⚡ **Wine allégé** | ntsync (synchronisation par le noyau) activé si disponible, mise à jour Microsoft Edge coupée, écran virtuel léger (1024×600, 16 bits), terminaux par groupes de 4 avec leur moteur Wine sur un même processeur (essayé automatiquement sur 4 comptes, gardé seulement si le démarrage est nettement plus rapide) : moins de CPU. |
 | 🏦 **Tous courtiers MT5** | RoboForex prêt d'office ; tout autre courtier s'ajoute depuis Telegram avec le lien de son installeur MT5 pour PC. |
 | 🛟 **Autoréparation** | Terminal disparu, EA muet ou **plus aucun prix reçu** : le terminal est relancé tout seul (3 fois par heure au plus) et Telegram confirme le retour à la normale. Sans prix, l'EA continue de gérer ses sorties (TP, objectif, seuil d'arrêt) et supprime les ordres orphelins. |
 | 🅿️ **Terminal garé au seuil d'arrêt** | Compte arrivé au maximum du preset (ex. 1000) et tout fermé : son terminal est arrêté pour libérer le CPU. Après le retrait (vérifié toutes les 20 min, un terminal à la fois, ou tout de suite avec « ✅ J'ai retiré »), il est relancé et reprend seul. |
@@ -134,7 +134,6 @@ flowchart TD
 | Redémarrer le VPS | 🖥 Serveur → 🔁 Redémarrer le VPS (confirmation) |
 | Lancer une commande sur le serveur (diagnostic, sans SSH) | 🖥 Serveur → 💻 Exécuter une commande (confirmée, utilisateur `scalpx`, 2 min max, sortie renvoyée) |
 | Tout effacer sauf bot, BASE et presets | 🖥 Serveur → ♻️ Réinitialiser (double confirmation) |
-| Accélérer le démarrage des terminaux | 🖥 Serveur → 🍷 Démarrage rapide (essai mesuré sur 4 comptes, puis étendre à tous ou revenir comme avant) |
 | Tout désinstaller | 🖥 Serveur → 🧨 Tout désinstaller (3 confirmations, la dernière après 10 s ; Wine et Xvfb sont gardés sauf demande, et toujours s'ils servent à un autre programme) |
 
 > [!IMPORTANT]

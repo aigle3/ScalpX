@@ -136,6 +136,10 @@ install -d -o "$U" -g "$U" "$APP" "$MT"
 install -m 644 "$PKG/linux/scalpx-xvfb.service" /etc/systemd/system/scalpx-xvfb.service
 sed -i "s/^User=.*/User=$U/" /etc/systemd/system/scalpx-xvfb.service
 systemctl daemon-reload
+# Les mises à jour automatiques d'Ubuntu relancent les services (needrestart) : relancer l'écran virtuel ferme TOUS les
+# terminaux MT5. Les services ScalpX en sont exclus ; ils prennent les nouvelles bibliothèques au prochain redémarrage du VPS.
+mkdir -p /etc/needrestart/conf.d
+echo '$nrconf{override_rc}{qr(^scalpx-)} = 0;' > /etc/needrestart/conf.d/scalpx.conf
 systemctl enable --now scalpx-xvfb.service >/dev/null
 sleep 2
 systemctl is-active --quiet scalpx-xvfb.service || die "Xvfb ne démarre pas (journalctl -u scalpx-xvfb)"

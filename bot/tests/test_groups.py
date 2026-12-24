@@ -332,10 +332,9 @@ async def test_essai_sur_4_comptes(tmp_path):
     a, b = groups.trial_gain(res)
     assert round(a) == 200 and round(b) == 30
     assert groups.mode(ctx.db) == "essai" and groups.size(ctx.cfg, ctx.db) == 0     # les autres comptes ne bougent pas
-    text, kb = groups.screen(ctx)
-    assert res["attache"] is None and "ne pas prendre en compte" in text               # pas de wineserver ici : signalé
-    assert "200 s → 30 s" in text and [r[0][1] for r in kb] == ["d:grp:all", "d:grp:off", "d:close"]
-    ctx.db.meta_set(groups.MODE_KEY, "tous")
+    assert res["attache"] is None and "non valable" in groups.decide(ctx) and groups.mode(ctx.db) == ""   # pas de wineserver ici
+    ctx.db.meta_set(groups.TRIAL_KEY, __import__("json").dumps(dict(res, attache=True)))
+    assert "200 s → 30 s" in groups.decide(ctx)
     assert groups.size(ctx.cfg, ctx.db) == 4 and {i.id for i in groups.pending(ctx)} == {"0_S", "5_S"}
 
 
@@ -348,7 +347,7 @@ async def test_essai_compte_qui_ne_se_connecte_pas_remis_comme_avant(tmp_path):
     res = await groups.run_trial(ctx, say, wait_s=0.1)
     assert res["comptes"]["2_S"]["echec"] and groups.group_of(tmp_path / "inst" / "2_S") == 0
     assert [x for x in launched if x[0] == "2_S"][-1] == ("2_S", 0) and len(running) == 6
-    assert "remis comme avant" in groups.screen(ctx)[0]
+    assert "remis comme avant" in groups.decide(ctx) and groups.mode(ctx.db) == ""      # un échec : pas étendu
 
 
 @pytest.mark.asyncio
@@ -359,4 +358,29 @@ async def test_essai_disque_plein_aucun_compte_arrete(tmp_path, monkeypatch):
     async def say(t):
         pass
     res = await groups.run_trial(ctx, say, wait_s=0.1)
-    assert launched == [] and "disque" in res["erreur"] and groups.mode(ctx.db) == ""
+    assert launched == [] and "disque" in res["erreur"]
+    assert "disque" in groups.decide(ctx) and groups.mode(ctx.db) == "" and not groups.ready_for_trial(ctx)   # pas réessayé
+
+
+def test_essai_seulement_serveur_au_calme(tmp_path):
+    from types import SimpleNamespace as NS
+    ctx, _, _ = _trial_ctx(tmp_path)
+    ctx.cfg.wine.auto_groups = True
+    ctx.watchdog = NS(_queue=[])
+    assert groups.ready_for_trial(ctx)
+    ctx.watchdog._queue.append("5_S")
+    assert not groups.ready_for_trial(ctx)                                          # relances en attente
+    ctx.watchdog._queue.clear()
+    read = ctx.status.read
+    ctx.status.read = lambda iid: None if iid == "5_S" else read(iid)
+    assert not groups.ready_for_trial(ctx)                                          # un terminal charge encore
+    ctx.status.read = read
+    ctx.cfg.wine.auto_groups = False
+    assert not groups.ready_for_trial(ctx)
+    ctx.cfg.wine.auto_groups = True
+    ctx.db.meta_set(groups.MODE_KEY, "essai")                                       # interrompu par un redémarrage du bot
+    ctx.db.meta_set(groups.TRIAL_KEY, '{"comptes": {}, "fini": false, "n": 1}')
+    assert not groups.ready_for_trial(ctx) and groups.mode(ctx.db) == ""            # retour au principal d'abord
+    assert groups.ready_for_trial(ctx)
+    ctx.db.meta_set(groups.TRIAL_KEY, '{"comptes": {}, "fini": false, "n": 3}')
+    assert not groups.ready_for_trial(ctx)

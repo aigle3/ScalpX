@@ -97,6 +97,15 @@ class CommandQueue:
                     pass
         return n
 
+    def cancel(self, iid: str, cmd: str) -> int:
+        """Bot 4.34.0 : retire les commandes `cmd` que l'EA n'a pas lues. Un ordre d'arrêt envoyé à un terminal en plein
+        chargement restait en attente et refermait le terminal SUIVANT, 4 s après le chargement de son EA (24/12)."""
+        n = 0
+        for p in self.common.glob(f"cmd_{iid}_*.json"):
+            if (read_json(p) or {}).get("cmd") == cmd and safe_remove(p):
+                n += 1
+        return n
+
     def purge(self, iid: str) -> None:
         """Supprime les fichiers cmd/ack/statut/events d'une instance archivée."""
         for pat in (f"cmd_{iid}_*.json", f"ack_{iid}_*.json", f"statut_{iid}.json",
