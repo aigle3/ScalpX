@@ -159,10 +159,17 @@ def _releves(db, iid: str, since: int, now: int, lus: dict, debut: int):
     return p
 
 
-def _sans_zero_initial(p):
-    """Compte ajouté : ignore un solde à 0 lu avant la première connexion (premier vrai solde dans l'heure)."""
+def _sans_zero_initial(p, flux: list[dict]):
+    """Compte ajouté : ignore un solde à 0 lu avant la première connexion (premier vrai solde dans l'heure). Gardé si un
+    dépôt de l'EA explique ce premier solde : compte ouvert vide puis alimenté, peut-être depuis un autre compte."""
     plein = (p[:, 1] > 0).nonzero()[0]
-    return p[plein[0]:] if len(plein) and p[plein[0], 0] - p[0, 0] <= RETARD_DEPOT else p
+    if not len(plein) or plein[0] == 0 or p[plein[0], 0] - p[0, 0] > RETARD_DEPOT:
+        return p
+    t, solde = p[plein[0], 0], p[plein[0], 1]
+    if any(f["montant"] > 0 and f["apres"] is not None and p[0, 0] < f["ts"] <= t + RETARD_DEPOT
+           and abs(_avant_depot(f)) <= 0.005 and abs(solde - f["apres"]) < abs(solde) for f in flux):
+        return p
+    return p[plein[0]:]
 
 
 def _instant_reel(p, f: dict, pris: set[int]) -> int | None:
@@ -375,6 +382,17 @@ def poche_du_jour(db, views, now: int, tz: str = "Europe/Paris") -> dict | None:
     return collecter(db, views, debut if debut is not None else int(now), int(now), tz)["poche"]
 
 
+def _ouvert_vide(a: dict) -> None:
+    """Compte ajouté avec un solde à 0 puis alimenté dans l'heure, sans transfert interne : c'est son dépôt initial."""
+    if not a["added"] or a["mv"][0]["montant"] != 0:
+        return
+    ouverture = a["mv"][0]
+    dep = min((m for m in a["mv"][1:] if SIGNE[m["type"]] > 0), key=lambda m: m["ts"], default=None)
+    if dep is not None and dep["type"] == "depot" and dep["ts"] <= a["t_first"] + 2 * RETARD_DEPOT:
+        dep["type"] = ouverture["type"]
+        a["mv"].remove(ouverture)
+
+
 def _hors_mouvements(p, ts_mv: list[int], marge: int = 180):
     """Retire les points pris à moins de 3 min d'un mouvement (sauf le premier et le dernier) : l'événement et le
     solde qui le reflète ne sont pas lus au même instant ; un point entre les deux ferait un faux pic de performance."""
@@ -445,7 +463,7 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
                 pts, start = pts[pts[:, 0] >= r], None
         added = inst.created_at > since or (start is None and any(g < since for g, _ in absences)) or (start is None and len(pts) > 0 and pts[0, 0] > since + 3600)
         if added and len(pts):
-            pts = _sans_zero_initial(pts)
+            pts = _sans_zero_initial(pts, flux.get(inst.id, []))
         archived = bool(inst.archived_at and since <= inst.archived_at <= now)
         view = vmap.get(inst.id)
         if not archived and view is not None and view.st is not None:
@@ -497,6 +515,8 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         a["pts"] = pts
         acc.append(a)
     _transferts(acc)
+    for a in acc:
+        _ouvert_vide(a)
 
     cyc_rows: dict[str, list[int]] = defaultdict(list)
     for r in db.cycles_since(since):

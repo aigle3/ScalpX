@@ -603,3 +603,32 @@ def test_premier_solde_a_zero_avant_connexion(tmp_path):
     assert [(m["type"], m["montant"]) for m in data["mouvements"] if m["compte"] == "D"] == [("apport", 360.0)]
     c = next(c for c in data["comptes"] if c["numero"] == "D")
     assert c["dd_eur"] == 0 and c["solde_fin"] == 360
+
+
+@pytest.mark.parametrize("minutes_a_zero,retard", ((14, 0), (14, 600), (3, 40), (50, 0)))
+@pytest.mark.parametrize("transfert", (True, False))
+def test_compte_ouvert_a_zero_puis_alimente(tmp_path, minutes_a_zero, retard, transfert):
+    """Bot 4.36.3 : compte ouvert à 0 puis alimenté depuis un autre compte : transfert interne, pas un cycle. Sans retrait
+    en face : dépôt initial. Identique quelle que soit l'heure du rapport."""
+    now = int(time.time())
+    db = Database(tmp_path / "z.db")
+    t0, t1 = now - 20 * DAY, now - 9 * DAY
+    vire = t1 + minutes_a_zero * 60
+    db.add_instance(Instance("1_a", 1, "s", "A", "x", t0, "9", DEMARRE))
+    db.add_instance(Instance("2_b", 2, "s", "B", "x", t1, "9", DEMARRE))
+    lignes = [("1_a", ts, 1000.0 if ts < vire - 60 or not transfert else 430.0) for ts in range(t0, now, 60)]
+    lignes += [("2_b", ts, 0.0 if ts < vire else 570.0) for ts in range(t1, now, 60)]
+    db._cx.executemany("INSERT INTO balances VALUES(?,?,?,?,0,1,'A')", [(i, t, b, b) for i, t, b in lignes])
+    db._cx.commit()
+    if transfert:
+        _cash(db, "1_a", vire - 60, -570, 430)
+        db.add_cycle("1_a", 1, t0, vire, 1000, 570)
+    _cash(db, "2_b", vire + retard, 570, 570)
+    for plus_tard in (0, 1234, 8400):
+        data = rd.collecter(db, [], now - 20 * DAY, now + plus_tard)
+        mv = [(m["compte"], m["type"], m["montant"]) for m in data["mouvements"] if m["compte"] == "B" or m["type"] != "initial"]
+        if transfert:
+            assert mv == [("B", "apport", 0.0), ("A", "transfert_out", 570.0), ("B", "transfert_in", 570.0)]
+        else:
+            assert mv == [("B", "apport", 570.0)]
+        assert sum(c["cycles"] for c in data["comptes"]) == 0 and all(c["dd_eur"] == 0 for c in data["comptes"])
