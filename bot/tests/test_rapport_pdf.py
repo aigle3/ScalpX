@@ -391,8 +391,9 @@ def test_retrait_total_puis_recharge_nest_pas_vide(tmp_path):
     assert data["vidages"] == [] and typ == ["retrait", "depot"]
 
 
-def test_retrait_partiel_puis_vide_et_deux_fois(tmp_path):
-    now = int(time.time())
+@pytest.mark.parametrize("decalage", (0, 300, 840))                        # 840 : relevé pris 40 s avant l'événement
+def test_retrait_partiel_puis_vide_et_deux_fois(tmp_path, decalage):
+    now = int(time.time()) // 900 * 900 - 900 + decalage
     t0 = now - 48 * H
     data, _ = _vid(tmp_path, now, [(0, 1000), (5, 350), (10, 0), (12, 400), (18, 0), (30, 460)],
                    [(t0 + 5 * H, -650, 350), (t0 + 12 * H + 40, 400, 400), (t0 + 30 * H + 40, 460, 460)])

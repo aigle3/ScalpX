@@ -274,9 +274,12 @@ def _perte(db, iid: str, ts: int, flux: list[dict], depuis: int = 0) -> float:
     """Argent présent avant la chute : plus haut solde des 24 h précédentes (sans remonter avant `depuis`, fin du vidage
     précédent), corrigé des mouvements faits ensuite (un retrait après le sommet n'est pas perdu, un rechargement fait
     avant la chute l'est). À défaut de point sur 24 h (terminal arrêté) : dernier solde connu."""
+    def deja(t, b, f):                                 # mouvement noté après un solde qui le contient déjà
+        return f["apres"] is not None and t < f["ts"] <= t + RETARD_DEPOT and abs(b - f["apres"]) < abs(b - _avant_depot(f))
+
     def corrige(t, b):
-        return b + sum(f["montant"] for f in flux
-                       if t < f["ts"] < ts or (f["montant"] < 0 and ts <= f["ts"] <= ts + MARGE_FLUX))
+        return b + sum(f["montant"] for f in flux if not deja(t, b, f)
+                       and (t < f["ts"] < ts or (f["montant"] < 0 and ts <= f["ts"] <= ts + MARGE_FLUX)))
     pts = [(int(r["ts"]), float(r["balance"])) for r in db.balances_sampled(iid, max(ts - DAY, depuis), ts - 1, 900)]
     if not pts:
         r = db.balances_last(iid, depuis, ts)
