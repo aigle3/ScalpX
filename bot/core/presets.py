@@ -406,11 +406,12 @@ def import_text_from(blob: bytes, key_b64: str = "", password: str = "") -> str:
     """Fichier reçu (📥 Importer, ☁️ Restaurer) → texte au format de 📤 Exporter. Formats acceptés :
     - texte exporté (`scalpx_*.txt`, `presets.txt` de la sauvegarde GitHub) ou fichier `# preset=` du testeur ;
     - `presets.json` du dossier data du bot ;
-    - sauvegarde complète `sauvegarde.tar.gz` (presets.json qu'elle contient) ;
+    - sauvegarde complète `sauvegarde.tar.xz` ou `.tar.gz` (presets.json qu'elle contient) ;
     - les mêmes chiffrés (`presets.enc`, `sauvegarde.enc`) : clé de ce serveur ou mot de passe.
     ValueError lisible sinon (« mot de passe requis » : redemander le mot de passe)."""
     from core import crypt
     import io
+    import lzma
     import tarfile
     if not blob:
         raise ValueError("fichier vide")
@@ -418,13 +419,13 @@ def import_text_from(blob: bytes, key_b64: str = "", password: str = "") -> str:
         raise ValueError("fichier trop gros")
     if crypt.is_encrypted(blob):
         blob = crypt.decrypt(blob, key_b64, password)
-    if blob[:2] == b"\x1f\x8b":                                     # sauvegarde complète (tar.gz)
+    if blob[:2] == b"\x1f\x8b" or blob[:6] == b"\xfd7zXZ\x00":         # sauvegarde complète (tar.gz, tar.xz)
         try:
-            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as tar:
                 if "presets.json" not in tar.getnames():
                     raise ValueError("cette sauvegarde ne contient pas de presets")
                 blob = tar.extractfile("presets.json").read()
-        except (tarfile.TarError, OSError, KeyError) as exc:
+        except (tarfile.TarError, lzma.LZMAError, EOFError, OSError, KeyError) as exc:
             raise ValueError(f"archive illisible : {exc}") from exc
     try:
         text = blob.decode("utf-8-sig")

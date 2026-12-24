@@ -80,7 +80,8 @@ L'installation prend l'installeur RoboForex (liste RoboForex prête). Autre cour
    fine-grained limité à ce dépôt (Contents : Read and write).
 3. Il demande un **mot de passe** (8 caractères au moins) : les sauvegardes sont chiffrées (AES-256-GCM). Le mot de
    passe n'est jamais gardé ; sans lui, la sauvegarde est illisible.
-- presets réécrits à chaque changement (`presets.enc`) ; sauvegarde complète chaque nuit (`sauvegarde.enc`) ;
+- presets réécrits à chaque changement (`presets.enc`) ; sauvegarde complète chaque nuit (`sauvegarde.enc`, en morceaux
+  `.001`, `.002`… au-delà de 10 Mo) ;
 - 📥 Importer accepte tous ces fichiers (chiffrés ou non, texte, presets.json, sauvegarde complète) : le mot de passe
   est demandé si besoin ;
 - serveur neuf : même jeton → 🛠 Système → ☁️ Restaurer → mot de passe, puis 📄 pour recréer les comptes.

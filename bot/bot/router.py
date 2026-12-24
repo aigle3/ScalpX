@@ -2054,6 +2054,7 @@ class Router:
             log.exception("sauvegarde complète")
             err = str(exc)
         if err:
+            log.warning("sauvegarde complète non envoyée sur GitHub : %s", err)
             if not quiet or err != db.meta_get("fbk_err"):
                 await self.sender.send(self.chat_id, f"⚠️ Sauvegarde complète sur GitHub : {esc(err)}", None, True)
             db.meta_set("fbk_err", err)

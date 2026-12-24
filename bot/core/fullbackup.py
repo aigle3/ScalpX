@@ -1,6 +1,6 @@
 """Bot 3.21.0 : ☁️ sauvegarde COMPLÈTE sur GitHub (dépôt de sauvegarde, jeton BACKUP_TOKEN) et restauration.
 
-`sauvegarde.tar.gz` dans le dépôt : base du bot (historique des comptes, soldes, cycles, retraits, déploiements, état de
+`sauvegarde.tar.xz` dans le dépôt (`.tar.gz` avant le Bot 4.36.4, toujours relu) : base du bot (historique des comptes, soldes, cycles, retraits, déploiements, état de
 l'optimiseur, journal), presets (dont Martin et la base de l'optimiseur) et manifeste. Jamais de secret : ni .env, ni mot
 de passe (MT5 garde les siens ; sur un serveur neuf, les comptes se recréent avec 📄).
 - envoyée chaque jour (heure de [backup] hour) et sur demande (☁️ Sauvegarder maintenant) ;
@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import lzma
 import shutil
 import socket
 import sqlite3
@@ -25,21 +26,31 @@ from pathlib import Path
 from core.config import Config
 
 log = logging.getLogger(__name__)
-PATH = "sauvegarde.tar.gz"
+PATH = "sauvegarde.tar.xz"
+PATH_OLD = "sauvegarde.tar.gz"               # avant le Bot 4.36.4
 PATH_ENC = "sauvegarde.enc"
 PENDING = "restauration.tar.gz"
-MAX_BYTES = 45 * 2**20                      # API GitHub : fichiers de 100 Mo au plus, base64 compris
+MAX_BYTES = 300 * 2**20                     # envoyée en morceaux (ghbackup.put_big) ; borne la mémoire utilisée
 MEMBERS = ("scalpx.db", "presets.json", "manifeste.json")
 
 
 def build(db, data_dir: Path, version: str = "") -> bytes:
-    """Archive tar.gz en mémoire : copie cohérente de la base (API de sauvegarde SQLite), presets, manifeste."""
+    """Archive tar.xz en mémoire : copie cohérente de la base (API de sauvegarde SQLite), presets, manifeste. Les index de la
+    copie sont retirés (recréés à l'ouverture de la base) : archive deux fois plus petite qu'en tar.gz avec eux."""
     buf = io.BytesIO()
     with tempfile.TemporaryDirectory() as td:
         snap = Path(td) / "scalpx.db"
         db.backup_to(snap)
+        con = sqlite3.connect(snap)
+        try:
+            for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").fetchall():
+                con.execute(f'DROP INDEX "{name}"')
+            con.commit()
+            con.execute("VACUUM")
+        finally:
+            con.close()
         man = {"version_bot": version, "date": int(time.time()), "serveur": socket.gethostname()}
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        with tarfile.open(fileobj=buf, mode="w:xz", preset=1) as tar:
             tar.add(snap, arcname="scalpx.db")
             pres = Path(data_dir) / "presets.json"
             if pres.is_file():
@@ -54,13 +65,13 @@ def build(db, data_dir: Path, version: str = "") -> bytes:
 def check(data: bytes) -> dict:
     """Contrôle d'une archive (avant de la poser) : base SQLite lisible ; renvoie le manifeste. ValueError sinon."""
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
             names = tar.getnames()
             if "scalpx.db" not in names or any(n not in MEMBERS for n in names):
                 raise ValueError("archive inattendue")
             man = json.loads(tar.extractfile("manifeste.json").read()) if "manifeste.json" in names else {}
             dbb = tar.extractfile("scalpx.db").read()
-    except (tarfile.TarError, OSError, KeyError, json.JSONDecodeError) as exc:
+    except (tarfile.TarError, lzma.LZMAError, EOFError, OSError, KeyError, json.JSONDecodeError) as exc:
         raise ValueError(f"archive illisible : {exc}") from exc
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "x.db"
@@ -79,20 +90,21 @@ def check(data: bytes) -> dict:
 
 
 def push(cfg: Config, data: bytes, http=None) -> str:
-    """Archive → `sauvegarde.enc` (chiffrée si BACKUP_KEY) ou `sauvegarde.tar.gz` ('' si OK, sinon l'erreur)."""
+    """Archive → `sauvegarde.enc` (chiffrée si BACKUP_KEY) ou `sauvegarde.tar.xz` ('' si OK, sinon l'erreur)."""
     from core import ghbackup
     if len(data) > MAX_BYTES:
         return f"sauvegarde trop grosse ({len(data) / 2**20:.0f} Mo)"
     if cfg.backup_key:
         from core import crypt
-        return ghbackup.put(cfg, PATH_ENC, crypt.encrypt(data, cfg.backup_key), "Sauvegarde complète (chiffrée)", http)
-    return ghbackup.put(cfg, PATH, data, "Sauvegarde complète", http)
+        return ghbackup.put_big(cfg, PATH_ENC, crypt.encrypt(data, cfg.backup_key), "Sauvegarde complète (chiffrée)",
+                                (PATH, PATH_OLD), http)
+    return ghbackup.put_big(cfg, PATH, data, "Sauvegarde complète", (PATH_ENC, PATH_OLD), http)
 
 
 def fetch(cfg: Config, http=None) -> tuple[bytes, str]:
     """(archive BRUTE, chiffrée ou non, erreur)."""
     from core import ghbackup
-    return ghbackup.get_first(cfg, (PATH_ENC, PATH), http)
+    return ghbackup.get_big(cfg, (PATH_ENC, PATH, PATH_OLD), http)
 
 
 def stage(data_dir: Path, data: bytes) -> Path:
@@ -116,7 +128,7 @@ def apply_pending(data_dir: Path) -> str:
         data = p.read_bytes()
         man = check(data)
         stamp = time.strftime("%Y%m%d_%H%M")
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
             for name in ("scalpx.db", "presets.json"):
                 if name not in tar.getnames():
                     continue

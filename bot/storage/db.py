@@ -111,15 +111,17 @@ class Database:
             self._cx.commit()
 
     def backup_to(self, dest: Path | str) -> None:
-        """Copie cohérente de la base (API de sauvegarde SQLite, sans arrêter le bot)."""
+        """Copie cohérente de la base (API de sauvegarde SQLite, sans arrêter le bot). Bot 4.36.4 : lue par une connexion à
+        part (WAL), sans le verrou : avec une grosse base, le bot restait bloqué pendant toute la copie."""
         dest = Path(dest)
         tmp = dest.with_name(dest.name + ".tmp")
-        with self._lock:
-            out = sqlite3.connect(str(tmp))
-            try:
-                self._cx.backup(out)
-            finally:
-                out.close()
+        src = sqlite3.connect(self.path, timeout=10)
+        out = sqlite3.connect(str(tmp))
+        try:
+            src.backup(out)
+        finally:
+            out.close()
+            src.close()
         os.replace(tmp, dest)
 
     def close(self) -> None:

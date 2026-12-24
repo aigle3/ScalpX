@@ -4,7 +4,8 @@ Le code de ScalpX est public ; la sauvegarde va dans un dépôt PRIVÉ du compte
 (`<son login>/scalpx-sauvegarde`), avec SON jeton (BACKUP_TOKEN) et, s'il le veut, chiffrée par son mot de passe
 (BACKUP_KEY, voir core.crypt). Activée depuis Telegram : le bot crée lui-même le dépôt si le jeton le permet.
 - presets (format de 📤 Exporter) : `presets.txt`, ou `presets.enc` chiffré ; réécrits dès qu'ils changent ;
-- sauvegarde complète (core.fullbackup) : `sauvegarde.tar.gz`, ou `sauvegarde.enc` chiffrée ; chaque nuit.
+- sauvegarde complète (core.fullbackup) : `sauvegarde.tar.xz`, ou `sauvegarde.enc` chiffrée ; chaque nuit. Bot 4.36.4 :
+  au-delà de PART_BYTES, découpée en `sauvegarde.enc.001`, `.002`… (GitHub refuse les gros envois : erreur 422).
 Chaque version reste dans l'historique du dépôt.
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import socket
 import urllib.error
 import urllib.request
@@ -24,6 +26,7 @@ API = "https://api.github.com"
 PATH = "presets.txt"
 PATH_ENC = "presets.enc"
 DEFAULT_NAME = "scalpx-sauvegarde"
+PART_BYTES = 10 * 2**20                     # taille d'un morceau, bien en dessous de ce que l'API de GitHub refuse
 
 
 def repo(cfg: Config) -> str:
@@ -37,6 +40,7 @@ def _req(cfg: Config, method: str, url: str, body: dict | None = None, raw: bool
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(url, data=data, method=method, headers={
         "Authorization": f"Bearer {cfg.backup_token}", "User-Agent": "scalpx-bot", "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
         "Accept": "application/vnd.github.raw" if raw else "application/vnd.github+json"})
     from core.github import _ssl_context
     try:
@@ -50,10 +54,19 @@ def _req(cfg: Config, method: str, url: str, body: dict | None = None, raw: bool
             return e.code, (b"" if raw else {})
 
 
-def explain(code: int) -> str:
-    return {401: "jeton BACKUP_TOKEN refusé (expiré ou faux)",
+def explain(code: int, body: object = None) -> str:
+    """Erreur GitHub en clair. Bot 4.36.4 : avec le message de GitHub, qui seul dit la cause d'un 422."""
+    said = ""
+    if isinstance(body, dict):
+        errs = body.get("errors") if isinstance(body.get("errors"), list) else []
+        said = " ; ".join(str(x) for x in [body.get("message"), *(e.get("message") if isinstance(e, dict) else e for e in errs)]
+                          if x)[:300]
+    known = {401: "jeton BACKUP_TOKEN refusé (expiré ou faux)",
             403: "jeton sans droit d'écriture sur le dépôt de sauvegarde (Contents : Read and write)",
-            404: "dépôt de sauvegarde introuvable (crée-le, privé, et donne l'accès au jeton)"}.get(code, f"erreur GitHub {code}")
+            404: "dépôt de sauvegarde introuvable (crée-le, privé, et donne l'accès au jeton)"}.get(code)
+    if known and code != 403:
+        return known
+    return (known or f"erreur GitHub {code}") + (f" : {said}" if said else "")
 
 
 def digest(data: str | bytes) -> str:
@@ -116,14 +129,115 @@ def put(cfg: Config, path: str, data: bytes, message: str, http=None) -> str:
     try:
         code, cur = call("GET", url)
         if code not in (200, 404):
-            return explain(code)
+            return explain(code, cur)
         body = {"message": f"{message} ({socket.gethostname()})", "content": base64.b64encode(data).decode("ascii")}
         if code == 200 and isinstance(cur, dict) and cur.get("sha"):
             body["sha"] = cur["sha"]
-        code, _ = call("PUT", url, body)
-        return "" if code in (200, 201) else explain(code)
+        code, ans = call("PUT", url, body)
+        if code in (200, 201):
+            return ""
+        log.warning("écriture de %s refusée par GitHub (%d Ko) : %s", path, len(data) // 1024, explain(code, ans))
+        return explain(code, ans)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return f"GitHub injoignable : {exc}"
+
+
+def _base_name(name: str) -> str:
+    """`sauvegarde.enc.002` → `sauvegarde.enc`."""
+    return re.sub(r"\.\d{3}$", "", name)
+
+
+class _Refused(Exception):
+    pass
+
+
+def put_big(cfg: Config, path: str, data: bytes, message: str, replaces: tuple[str, ...] = (), http=None) -> str:
+    """Bot 4.36.4 : gros fichier, en morceaux de PART_BYTES, dans UN seul commit (API Git : blobs, arbre, commit, branche).
+    Tout ou rien : une coupure en route laisse la sauvegarde précédente intacte. L'ancienne version de `path` et les fichiers
+    `replaces` (entiers ou en morceaux) sont retirés dans le même commit, et restent dans l'historique du dépôt."""
+    rp = repo(cfg)
+    if not rp:
+        return "sauvegarde GitHub non activée (🛠 Système → ☁️ Sauvegarde)"
+    call = http or (lambda m, u, b=None: _req(cfg, m, u, b))
+    base = f"{API}/repos/{rp}"
+
+    def ok(step: str, method: str, url: str, body: dict | None = None) -> dict:
+        code, ans = call(method, url, body)
+        if code not in (200, 201):
+            log.warning("sauvegarde GitHub, %s (%d Ko) : %s", step, len(data) // 1024, explain(code, ans))
+            raise _Refused(explain(code, ans))
+        return ans if isinstance(ans, dict) else {}
+
+    try:
+        branch = ok("dépôt", "GET", base).get("default_branch") or "main"
+        ref = f"{base}/git/ref/heads/{branch}"
+        if call("GET", ref)[0] in (404, 409):                   # dépôt sans aucun commit : l'API Git y est refusée
+            err = put(cfg, "README.md", "Sauvegarde privée de ScalpX.\n".encode(), "Premier commit", http)
+            if err:
+                return err
+        chunks = [data[i:i + PART_BYTES] for i in range(0, len(data), PART_BYTES)] or [b""]
+        names = [path] if len(chunks) == 1 else [f"{path}.{i:03d}" for i in range(1, len(chunks) + 1)]
+        new = [{"path": n, "mode": "100644", "type": "blob",
+                "sha": ok(f"envoi de {n}", "POST", f"{base}/git/blobs",
+                          {"content": base64.b64encode(c).decode("ascii"), "encoding": "base64"})["sha"]}
+               for n, c in zip(names, chunks)]
+        for attempt in (1, 2, 3):
+            head = ok("branche", "GET", ref)["object"]["sha"]
+            tree = ok("dernier commit", "GET", f"{base}/git/commits/{head}")["tree"]["sha"]
+            old = [x["path"] for x in ok("liste des fichiers", "GET", f"{base}/git/trees/{tree}").get("tree", [])]
+            gone = [{"path": n, "mode": "100644", "type": "blob", "sha": None} for n in old
+                    if n not in names and _base_name(n) in (path, *replaces)]
+            t = ok("arbre", "POST", f"{base}/git/trees", {"base_tree": tree, "tree": new + gone})["sha"]
+            c = ok("commit", "POST", f"{base}/git/commits",
+                   {"message": f"{message} ({socket.gethostname()})", "tree": t, "parents": [head]})["sha"]
+            code, ans = call("PATCH", f"{base}/git/refs/heads/{branch}", {"sha": c, "force": False})
+            if code == 200:
+                return ""
+            if code not in (409, 422) or attempt == 3:          # 422 ici : presets écrits entre-temps → on repart du nouveau commit
+                log.warning("sauvegarde GitHub, mise à jour de la branche : %s", explain(code, ans))
+                return explain(code, ans)
+        return ""
+    except _Refused as exc:
+        return str(exc)
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
+        return f"GitHub injoignable ou réponse inattendue : {exc}"
+
+
+def _names(cfg: Config, call) -> tuple[list[str], str]:
+    """(noms des fichiers à la racine du dépôt, erreur) ; dépôt vide → liste vide."""
+    code, cur = call("GET", f"{API}/repos/{repo(cfg)}/contents")
+    if code == 404:
+        return [], ""
+    if code != 200:
+        return [], explain(code, cur)
+    return ([str(x.get("name", "")) for x in cur] if isinstance(cur, list) else []), ""
+
+
+def get_big(cfg: Config, paths: tuple[str, ...], http=None) -> tuple[bytes, str]:
+    """Premier fichier présent parmi `paths`, entier ou en morceaux (put_big)."""
+    if not repo(cfg):
+        return b"", "sauvegarde GitHub non activée (🛠 Système → ☁️ Sauvegarde)"
+    call = http or (lambda m, u, b=None: _req(cfg, m, u, b))
+    try:
+        names, err = _names(cfg, call)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return b"", f"GitHub injoignable : {exc}"
+    if err:
+        return b"", err
+    for p in paths:
+        parts = [p] if p in names else sorted(n for n in names if n != p and _base_name(n) == p)
+        if not parts:
+            continue
+        if parts != [p] and parts != [f"{p}.{i:03d}" for i in range(1, len(parts) + 1)]:
+            return b"", f"sauvegarde incomplète dans le dépôt : il manque un morceau de {p}"
+        out = []
+        for n in parts:
+            blob, err, _ = get(cfg, n, http)
+            if err:
+                return b"", err
+            out.append(blob)
+        return b"".join(out), ""
+    return b"", "aucune sauvegarde dans le dépôt"
 
 
 def get(cfg: Config, path: str, http=None) -> tuple[bytes, str, int]:
@@ -142,7 +256,7 @@ def get(cfg: Config, path: str, http=None) -> tuple[bytes, str, int]:
         return b"", f"GitHub injoignable : {exc}", 0
 
 
-BACKUP_FILES = ("sauvegarde.enc", "sauvegarde.tar.gz", "presets.enc", "presets.txt")
+BACKUP_FILES = ("sauvegarde.enc", "sauvegarde.tar.xz", "sauvegarde.tar.gz", "presets.enc", "presets.txt")
 
 
 def existing(cfg: Config, http=None) -> tuple[set[str], str]:
@@ -152,15 +266,10 @@ def existing(cfg: Config, http=None) -> tuple[set[str], str]:
         return set(), "sauvegarde GitHub non activée (🛠 Système → ☁️ Sauvegarde)"
     call = http or (lambda m, u, b=None: _req(cfg, m, u, b))
     try:
-        code, cur = call("GET", f"{API}/repos/{rp}/contents/")
+        names, err = _names(cfg, call)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return set(), f"GitHub injoignable : {exc}"
-    if code == 404:
-        return set(), ""
-    if code != 200:
-        return set(), explain(code)
-    names = {str(x.get("name", "")) for x in cur} if isinstance(cur, list) else set()
-    return names & set(BACKUP_FILES), ""
+    return {_base_name(n) for n in names} & set(BACKUP_FILES), err
 
 
 def get_first(cfg: Config, paths: tuple[str, ...], http=None) -> tuple[bytes, str]:

@@ -183,7 +183,7 @@ sequenceDiagram
 | Quoi | Quand | Fichier |
 |---|---|---|
 | Presets | à chaque modification | `presets.enc` |
-| Sauvegarde complète (historique, optimiseur, presets) | chaque nuit, ou ☁️ Sauvegarder maintenant | `sauvegarde.enc` |
+| Sauvegarde complète (historique, optimiseur, presets) | chaque nuit, ou ☁️ Sauvegarder maintenant | `sauvegarde.enc` (en morceaux `.001`, `.002`… au-delà de 10 Mo) |
 | Copie locale de la base | chaque nuit (14 gardées) | `data/backups` sur le VPS |
 
 > [!CAUTION]
