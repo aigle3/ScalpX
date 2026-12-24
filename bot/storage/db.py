@@ -283,6 +283,15 @@ class Database:
         return self._all("SELECT MAX(ts) AS ts, balance, equity FROM balances WHERE iid=? AND ts>=? AND ts<=? "
                          "GROUP BY ts / ? ORDER BY ts", (iid, since, until, max(1, int(step))))
 
+    def balances_tous(self, iid: str, since: int, until: int) -> list[tuple[int, float, float]]:
+        """Bot 4.36.1 : tous les relevés (ts, solde, équité) de la période, dans l'ordre (baisses du rapport PDF).
+        Tuples simples : jusqu'à 170 000 lignes par compte."""
+        with self._lock:
+            cur = self._cx.cursor()
+            cur.row_factory = None
+            return cur.execute("SELECT ts, balance, COALESCE(equity, 0) FROM balances WHERE iid=? AND ts>=? AND ts<=? "
+                               "ORDER BY ts, rowid", (iid, since, until)).fetchall()
+
     def balances_low(self, iid: str, since: int, until: int, seuil: float) -> list[sqlite3.Row]:
         """Bot 4.24.0 : points où le solde est au plus `seuil` (comptes vidés)."""
         return self._all("SELECT ts, balance FROM balances WHERE iid=? AND ts>=? AND ts<=? AND balance<=? ORDER BY ts",

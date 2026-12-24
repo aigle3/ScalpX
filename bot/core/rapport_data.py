@@ -1,6 +1,8 @@
 """Données du 📄 rapport PDF consolidé (Bot 4.22.0, revu en 4.24.0), lues dans l'historique du bot.
 
 - Soldes ET équité : table balances (1 point/min/compte pendant 120 j, puis 1 point/15 min jusqu'à MAX_JOURS j).
+- Baisses, dépôts initiaux et heures d'ouverture : calculés sur TOUS les relevés gardés (Bot 4.36.1), donc identiques
+  d'un rapport à l'autre ; seules les courbes dessinées sont échantillonnées (POINTS, fins de journée, sommet et creux).
 - Période : commence au premier solde connu si la date demandée est plus ancienne (pas de mois vides).
 - Mouvements (événements CASHFLOW de l'EA, montant signé et solde après mouvement dans le texte), classés en :
     initial         solde d'un compte déjà présent le premier jour du suivi (placé avant le suivi)
@@ -24,12 +26,11 @@
 """
 from __future__ import annotations
 
-import bisect
 import json
 import re
 import time
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from storage.db import KEEP_DAYS
 
@@ -126,46 +127,81 @@ def _solde_apres(text: str) -> float | None:
         return None
 
 
-def drawdown(serie: list[tuple[int, float]], flux: list[tuple[int, float]]) -> tuple[float, float, int]:
+def baisse_max(ts, eq, perf, entrees: list[tuple[int, float]]) -> tuple[float, float, int, int]:
     """Plus forte baisse (€) depuis un sommet de la performance (équité − entrées + sorties cumulées), et la même en %
-    de l'argent présent au sommet augmenté des entrées faites depuis (donc entre 0 et −100 %).
-    `serie` : [(ts, équité)], `flux` : [(ts, montant signé)]. Renvoie (€, %, ts du creux)."""
-    flux = sorted(flux)
-    j, cum = 0, 0.0
-    pic = None
-    pic_cap = entre = 0.0                          # argent présent au sommet, entrées depuis
-    dd_e = dd_p = 0.0
-    creux = 0
-    for ts, v in serie:
-        while j < len(flux) and flux[j][0] <= ts:
-            cum += flux[j][1]
-            if flux[j][1] > 0:
-                entre += flux[j][1]
-            j += 1
-        perf = v - cum
-        if pic is None or perf >= pic:
-            pic, pic_cap, entre = perf, v, 0.0
-            continue
-        baisse = perf - pic
-        if baisse < dd_e:
-            base = pic_cap + entre
-            dd_e, creux = baisse, ts
-            dd_p = max(-100.0, 100 * baisse / base) if base > 0 else -100.0
-    return round(dd_e, 2), round(dd_p, 2), creux
+    de l'argent présent au sommet augmenté des entrées faites depuis (donc entre 0 et −100 %). Tableaux numpy de même
+    longueur. Renvoie (€, %, indice du sommet, indice du creux)."""
+    import numpy as np
+    perf = np.round(perf, 2)
+    haut = np.maximum.accumulate(perf)
+    baisse = perf - haut
+    creux = int(np.argmin(baisse))
+    if baisse[creux] >= 0:
+        return 0.0, 0.0, 0, 0
+    pic = int(np.nonzero(perf[:creux + 1] >= haut[:creux + 1])[0][-1])
+    base = float(eq[pic]) + sum(v for t, v in entrees if v > 0 and ts[pic] < t <= ts[creux])
+    dd = float(baisse[creux])
+    return round(dd, 2), round(max(-100.0, 100 * dd / base), 2) if base > 0 else -100.0, pic, creux
 
 
-def _absence(db, iid: str, depart: int, retour: int, pts: list, mv: list[dict]) -> list:
+def _releves(db, iid: str, since: int, now: int, lus: dict, debut: int):
+    """Tous les relevés d'un compte depuis `since` : tableau (ts, solde, équité). Équité absente (0 avec un solde) : solde.
+    `lus` : relevés lus depuis `debut` et gardés pour la seconde passe (la base n'est lue qu'une fois), puis libérés."""
+    import numpy as np
+    p = lus.pop(iid, None)
+    if p is None:
+        p = np.array(db.balances_tous(iid, debut, now), dtype=float).reshape(-1, 3)
+        if debut < since:
+            lus[iid] = p
+    p = p[np.searchsorted(p[:, 0], since):].copy()
+    sans = (p[:, 2] == 0) if not (p[:, 2] > 0).any() else (p[:, 2] == 0) & (p[:, 1] > VIDE)
+    p[sans, 2] = p[sans, 1]
+    return p
+
+
+def _sans_zero_initial(p):
+    """Compte ajouté : ignore un solde à 0 lu avant la première connexion (premier vrai solde dans l'heure)."""
+    plein = (p[:, 1] > 0).nonzero()[0]
+    return p[plein[0]:] if len(plein) and p[plein[0], 0] - p[0, 0] <= RETARD_DEPOT else p
+
+
+def _instant_reel(p, f: dict, pris: set[int]) -> int | None:
+    """Moment où le solde relevé change vraiment du montant de `f` (il peut être noté jusqu'à 1 h avant l'événement, ou
+    un peu après) : sans cela, un dépôt noté en retard passerait pour un gain puis une perte. None si introuvable."""
+    import numpy as np
+    a = max(1, int(np.searchsorted(p[:, 0], f["ts"] - RETARD_DEPOT)))
+    b = int(np.searchsorted(p[:, 0], f["ts"] + MARGE_FLUX, side="right"))
+    if b <= a:
+        return None
+    ecart = np.abs(p[a:b, 1] - p[a - 1:b - 1, 1] - f["montant"])
+    cands = [a + int(i) for i in np.nonzero(ecart <= max(RETOUR_SEUL, 0.1 * abs(f["montant"])))[0] if a + int(i) not in pris]
+    if not cands or abs(f["montant"]) <= RETOUR_SEUL:
+        return None
+    i = min(cands, key=lambda n: abs(p[n, 0] - f["ts"]))
+    pris.add(i)
+    return int(p[i, 0])
+
+
+def _deja_au_depart(p, f: dict) -> bool:
+    """Mouvement noté dans l'heure qui suit le premier relevé, dont le solde le contient déjà."""
+    if f["apres"] is None or f["ts"] > p[0, 0] + RETARD_DEPOT:
+        return False
+    return abs(p[0, 1] - f["apres"]) < abs(p[0, 1] - _avant_depot(f))
+
+
+def _absence(db, iid: str, depart: int, retour: int, p, mv: list[dict]):
     """Compte supprimé à `depart` puis recréé à `retour` : son argent sort, puis revient (mouvements ajoutés à `mv`), et la
     courbe passe par 0 entre les deux. Rien si le solde est le même au retour. Renvoie les points."""
     avant, revenu = db.balance_before(iid, depart + 1), db.balance_next_above(iid, retour - 1, float("-inf"))
-    if avant is None or revenu is None or revenu["ts"] > pts[-1][0] or abs(revenu["balance"] - avant) <= 0.01:
-        return pts
+    if avant is None or revenu is None or revenu["ts"] > p[-1, 0] or abs(revenu["balance"] - avant) <= 0.01:
+        return p
+    import numpy as np
     t = int(revenu["ts"])
     reste = avant > VIDE                             # l'argent est resté sur le compte : rien n'est passé par le wallet
     mv += [dict(ts=depart, type="sortie", montant=round(avant, 2), hors_wallet=reste),
            dict(ts=t, type="apport", montant=round(float(revenu["balance"]), 2), hors_wallet=reste)]
     zero = [(z, 0.0, 0.0) for z in (depart + 200,) if z < t - 200]       # hors de la marge de _hors_mouvements
-    return sorted([p for p in pts if p[0] <= depart or p[0] >= t] + zero)
+    return np.concatenate([p[p[:, 0] <= depart], np.array(zero, dtype=float).reshape(-1, 3), p[p[:, 0] >= t]])
 
 
 def _statut(view, archived: bool) -> str:
@@ -336,22 +372,23 @@ def poche_du_jour(db, views, now: int, tz: str = "Europe/Paris") -> dict | None:
     return collecter(db, views, debut if debut is not None else int(now), int(now), tz)["poche"]
 
 
-def _hors_mouvements(pts: list, ts_mv: list[int], marge: int = 180) -> list:
+def _hors_mouvements(p, ts_mv: list[int], marge: int = 180):
     """Retire les points pris à moins de 3 min d'un mouvement (sauf le premier et le dernier) : l'événement et le
     solde qui le reflète ne sont pas lus au même instant ; un point entre les deux ferait un faux pic de performance."""
-    if len(pts) < 3 or not ts_mv:
-        return pts
-    ts_mv = sorted(ts_mv)
-
-    def proche(t):
-        i = bisect.bisect_left(ts_mv, t - marge)
-        return i < len(ts_mv) and ts_mv[i] <= t + marge
-    return [pts[0]] + [p for p in pts[1:-1] if not proche(p[0])] + [pts[-1]]
+    if len(p) < 3 or not ts_mv:
+        return p
+    import numpy as np
+    garde = np.ones(len(p), dtype=bool)
+    for t in ts_mv:
+        garde[np.searchsorted(p[:, 0], t - marge):np.searchsorted(p[:, 0], t + marge, side="right")] = False
+    garde[0] = garde[-1] = True
+    return p[garde]
 
 
 # ------------------------------------------------------------------ collecte
-def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset: str = "", avec_poche: bool = True) -> dict:
-    """Prépare `data` pour core.rapport_pdf.generer (période since → now, secondes Unix)."""
+def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset: str = "", avec_poche: bool = True, lus: dict | None = None) -> dict:
+    """Prépare `data` pour core.rapport_pdf.generer (période since → now, secondes Unix). `lus` : voir _releves."""
+    import numpy as np
     try:
         from zoneinfo import ZoneInfo
         z = ZoneInfo(tz)
@@ -371,6 +408,9 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
     first = db.first_balance_between(since, now)
     if first is not None and first > since + DAY:                         # activité plus récente que la date demandée
         since = int(datetime.fromtimestamp(first, z).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    tout_lire = avec_poche and poche.configure(pd) and debut_suivi is not None        # rapprochement du wallet
+    lus = {} if lus is None else lus
+    lus_depuis = min(since, debut_suivi) if tout_lire else since
     step = max(300, (now - since) // POINTS)
     vmap = {v.inst.id: v for v in views}
     devise = next((v.st.devise for v in views if v.st and v.st.devise), "EUR")
@@ -392,38 +432,37 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
     for inst in db.list(include_archived=True):
         if inst.created_at > now or (inst.archived_at and inst.archived_at < since):
             continue
-        rows = db.balances_sampled(inst.id, since, now, step)
+        pts = _releves(db, inst.id, since, now, lus, lus_depuis)
         start = db.balance_before(inst.id, since)
-        if not rows and start is None:
+        if not len(pts) and start is None:
             continue
-        has_eq = any((r["equity"] or 0) > 0 for r in rows)                # colonne équité remplie pour ce compte ?
-        pts = [(int(r["ts"]), float(r["balance"]), float(r["equity"] or 0) if has_eq else float(r["balance"]))
-               for r in rows]
         absences = [(g, r) for g, r in db.absences(inst.id) if since < r <= now]
         for g, r in absences:                                              # supprimé au début de la période, revenu ensuite
             if g < since:
-                rows, start = [x for x in rows if x["ts"] >= r], None
-        added = inst.created_at > since or (start is None and any(g < since for g, _ in absences)) or (start is None and bool(pts) and pts[0][0] > since + 3600)
+                pts, start = pts[pts[:, 0] >= r], None
+        added = inst.created_at > since or (start is None and any(g < since for g, _ in absences)) or (start is None and len(pts) > 0 and pts[0, 0] > since + 3600)
+        if added and len(pts):
+            pts = _sans_zero_initial(pts)
         archived = bool(inst.archived_at and since <= inst.archived_at <= now)
         view = vmap.get(inst.id)
         if not archived and view is not None and view.st is not None:
             eq = float(getattr(view.st, "equity", 0) or 0) or float(view.st.solde)
-            pts.append((now, float(view.st.solde), eq))
-        if not pts and start is not None:                                  # aucun point dans la période
-            pts = [(now, float(start), float(start))]
-        if not pts:
+            pts = np.vstack([pts, (now, float(view.st.solde), eq)])
+        if not len(pts) and start is not None:                             # aucun point dans la période
+            pts = np.array([(now, float(start), float(start))])
+        if not len(pts):
             continue
         a = dict(inst=inst, label=inst.label, view=view, added=added, archived=archived, mv=[])
         if added:
-            t0, b0, _ = pts[0]
+            t0, b0 = int(pts[0, 0]), float(pts[0, 1])
             a.update(debut=0.0, t_first=t0, date_ajout=dt(t0))
             initial = debut_suivi is not None and t0 < debut_suivi + DAY
             # compte déjà ajouté au bot quand le wallet a été saisi, premier solde lu ensuite : argent déjà sorti du wallet
             a["mv"].append(dict(ts=t0, type="initial" if initial else "apport", montant=round(b0, 2),
                                 ts_wallet=min(t0, int(inst.created_at))))
         else:
-            debut = float(start) if start is not None else pts[0][1]
-            pts.insert(0, (since, debut, debut))
+            debut = float(start) if start is not None else float(pts[0, 1])
+            pts = np.vstack([(since, debut, debut), pts])
             a.update(debut=debut, t_first=since, date_ajout=None)
         for g, r in absences:                                              # supprimé puis recréé pendant la période
             if g >= since and g > a["t_first"]:
@@ -433,18 +472,25 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         a["vidages"] = [v for v in vid if v["ts"] >= since]
         fl = [f for f in tous if f["ts"] >= since and not (added and f["ts"] <= a["t_first"])]
         if coupures:                                                       # solde lu à 0 pendant une coupure : ignoré
-            pts = [p for p in pts if not any(c0 <= p[0] < c1 for c0, c1 in coupures)] or pts
+            garde = np.ones(len(pts), dtype=bool)
+            for c0, c1 in coupures:
+                garde &= ~((pts[:, 0] >= c0) & (pts[:, 0] < c1))
+            pts = pts[garde] if garde.any() else pts
+        pris: set[int] = set()
         for f in fl:
+            reel = _instant_reel(pts, f, pris)
+            if reel is None and _deja_au_depart(pts, f):
+                continue
             typ = "retrait" if f["montant"] < 0 else _classer(db, inst.id, f)
             a["mv"].append(dict(ts=f["ts"], type=typ, montant=round(abs(f["montant"]), 2),
-                                ts_wallet=w_ts if _deja_dans_solde(db, inst.id, f, w_ts) else f["ts"]))
+                                reel=reel, ts_wallet=w_ts if _deja_dans_solde(db, inst.id, f, w_ts) else f["ts"]))
         for c in (m for m in a["mv"] if m["type"] == "correction"):         # correction sans épisode vu : compte vidé
             if not any(v["ts"] - 3600 <= c["ts"] <= v["ts"] + 2 * DAY for v in a["vidages"]):
                 a["vidages"].append(dict(ts=c["ts"], perte=_perte(db, inst.id, c["ts"], tous)))
         a["vidages"].sort(key=lambda v: v["ts"])
         if archived:
-            a["mv"].append(dict(ts=int(inst.archived_at), type="sortie", montant=round(pts[-1][1], 2)))
-            pts.append((int(inst.archived_at), 0.0, 0.0))
+            a["mv"].append(dict(ts=int(inst.archived_at), type="sortie", montant=round(float(pts[-1, 1]), 2)))
+            pts = np.vstack([pts, (int(inst.archived_at), 0.0, 0.0)])
         a["pts"] = pts
         acc.append(a)
     _transferts(acc)
@@ -458,7 +504,7 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
     for a in acc:
         inst = a["inst"]
         mv = sorted(a["mv"], key=lambda m: m["ts"])
-        pts = _hors_mouvements(a["pts"], [m["ts"] for m in mv])
+        pts = _hors_mouvements(a.pop("pts"), [m["ts"] for m in mv if m.get("reel") is None])
         mouvements += [dict(date=dt(m["ts"]), compte=a["label"], type=m["type"], montant=m["montant"],
                             autre=m.get("autre", ""), ts_wallet=m.get("ts_wallet", m["ts"]),
                             hors_wallet=m.get("hors_wallet", False)) for m in mv]
@@ -469,47 +515,58 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
                 if hit:
                     cyc.remove(hit[0])
         o = _objectifs(obj_evs.get(inst.id, []), a["vidages"])
-        signes = [(m["ts"], SIGNE[m["type"]] * m["montant"]) for m in mv]
-        vivant = pts[:-1] if a["archived"] else pts
-        dd_e, dd_p, _ = drawdown([(t, e) for t, _, e in vivant], signes)
+        signes = sorted((m["ts"] if m.get("reel") is None else m["reel"], SIGNE[m["type"]] * m["montant"]) for m in mv)
+        # performance du compte à l'heure EXACTE de chaque relevé (solde − entrées + sorties déjà faites) : sommée
+        # telle quelle, la performance globale n'a pas de faux pic quand un mouvement tombe entre deux points
+        ts = pts[:, 0]
+        cumul = np.concatenate([[0.0], np.cumsum([v for _, v in signes])])
+        cum = cumul[np.searchsorted([t for t, _ in signes], ts, side="right")] if signes else np.zeros(len(ts))
+        pb, pe = pts[:, 1] - cum, pts[:, 2] - cum
+        n_vif = len(pts) - 1 if a["archived"] and len(pts) > 1 else len(pts)
+        dd_e, dd_p, i_pic, i_creux = baisse_max(ts[:n_vif], pts[:n_vif, 2], pe[:n_vif], signes)
+        dessin = np.unique(np.concatenate([np.searchsorted(ts, np.arange(since, now, step), side="right") - 1,
+                                           [0, i_pic, i_creux, len(pts) - 1]]))
+        dessin = dessin[dessin >= 0]
         vidages += [dict(date=dt(v["ts"]), compte=a["label"], perte=v["perte"]) for v in a["vidages"]]
         entrees = sum(m["montant"] for m in mv if SIGNE[m["type"]] > 0)
         sorties = sum(m["montant"] for m in mv if SIGNE[m["type"]] < 0)
         comptes.append(dict(
-            numero=a["label"], solde_debut=round(a["debut"], 2), solde_fin=round(pts[-1][1], 2),
-            equite_fin=round(pts[-1][2], 2), depots=round(entrees, 2), retraits=round(sorties, 2),
+            numero=a["label"], solde_debut=round(a["debut"], 2), solde_fin=round(float(pts[-1, 1]), 2),
+            equite_fin=round(float(pts[-1, 2]), 2), depots=round(entrees, 2), retraits=round(sorties, 2),
             cycles=len(cyc), rechargements=sum(1 for m in mv if m["type"] in ("depot", "recharge_vide")),
             objectifs_ok=o["ok"], objectifs_rates=o["rates"], objectifs_perdus=o["perdus"],
             objectifs_interrompus=o["interrompus"], objectifs_en_cours=o["en_cours"], lances=o["lances"],
             dd_eur=dd_e, dd_max=dd_p, vidages=len(a["vidages"]),
             statut=_statut(a["view"], a["archived"]), date_ajout=a["date_ajout"],
-            courbe=[(dt(t), b) for t, b, _ in pts]))
-        # performance du compte à l'heure EXACTE de chaque point (solde − entrées + sorties déjà faites) : sommée
-        # telle quelle, la performance globale n'a pas de faux pic quand un mouvement tombe entre deux points
-        cum, j, pb, pe = 0.0, 0, [], []
-        for t, b, e in pts:
-            while j < len(signes) and signes[j][0] <= t:
-                cum += signes[j][1]
-                j += 1
-            pb.append(b - cum)
-            pe.append(e - cum)
-        series.append(([t for t, _, _ in pts], [b for _, b, _ in pts], [e for _, _, e in pts], pb, pe,
-                       a["t_first"], a["added"]))
+            courbe=[(dt(pts[i, 0]), float(pts[i, 1])) for i in dessin]))
+        series.append((ts, pts[:, 1], pts[:, 2], pb, pe))
 
-    # courbe globale : points = fins des tranches d'échantillonnage (GROUP BY ts / step) : le solde lu y est le dernier
-    # de la tranche, cohérent avec les mouvements datés (sinon pic +retrait / −retrait sur 2 points)
-    g0 = (since // step + 1) * step - 1
-    grille = [since] + [g for g in range(g0, now, step) if g > since] + [now]
-    courbe = []                                       # (date, solde, équité, performance solde, performance équité)
-    for t in grille:
-        tb = te = tpb = tpe = 0.0
-        for ts, bs, es, pbs, pes, t_first, added in series:
-            if added and t < t_first:
-                continue
-            i = bisect.bisect_right(ts, t) - 1
-            if i >= 0:
-                tb, te, tpb, tpe = tb + bs[i], te + es[i], tpb + pbs[i], tpe + pes[i]
-        courbe.append((dt(t), round(tb, 2), round(te, 2), round(tpb, 2), round(tpe, 2)))
+    def total(instants, *colonnes):
+        """Somme des comptes à chaque instant (dernier relevé connu de chacun ; rien avant son premier)."""
+        out = [np.zeros(len(instants)) for _ in colonnes]
+        for s in series:
+            i = np.searchsorted(s[0], instants, side="right") - 1
+            for o, col in zip(out, colonnes):
+                o += np.where(i >= 0, s[col][i], 0.0)
+        return [np.round(o, 2) for o in out]
+
+    # courbe globale : pas régulier, fins de journée (résultat par jour exact), sommet et creux de la plus forte baisse
+    # cherchés sur tous les relevés de tous les comptes : rapport_pdf.calculer la retrouve donc exactement
+    grille = {since, now, *range(since, now, step)}
+    jour = datetime.fromtimestamp(since, z).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    while (minuit := int((jour := jour + timedelta(days=1)).replace(tzinfo=z).timestamp())) <= now:
+        grille |= {minuit - 1, minuit}
+    if series:
+        tous_ts = np.array([since], dtype=float)
+        for s in series:
+            tous_ts = np.union1d(tous_ts, s[0])
+        eq_tot, perf_tot = total(tous_ts, 2, 4)
+        _, _, i_pic, i_creux = baisse_max(tous_ts, eq_tot, perf_tot, [])
+        grille |= {int(tous_ts[i_pic]), int(tous_ts[i_creux])}
+    grille = sorted(g for g in grille if since <= g <= now)
+    courbe = [(dt(t), *(float(v) for v in x))         # (date, solde, équité, performance solde, performance équité)
+              for t, *x in zip(grille, *total(np.array(grille, dtype=float), 1, 2, 3, 4))]
+    series.clear()                                    # mémoire rendue avant la seconde passe
     data = dict(debut=dt(since), fin=dt(now), debut_demande=dt(demande) if since != demande else None,
                 devise=devise, params=params_periode(db, since, views, preset, dt),
                 courbe=courbe, mouvements=sorted(mouvements, key=lambda m: m["date"]), comptes=comptes,
@@ -527,7 +584,7 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         # rapprochement du wallet : sur TOUT l'historique suivi (pas seulement la période du rapport)
         tout = data
         if debut_suivi is not None and since > debut_suivi + DAY:
-            tout = collecter(db, views, debut_suivi, now, tz, preset, avec_poche=False)
+            tout = collecter(db, views, debut_suivi, now, tz, preset, avec_poche=False, lus=lus)
         estimer_wallet(b, tout["mouvements"], pd["mouvements"], now)
         som = Counter()
         for m in tout["mouvements"]:

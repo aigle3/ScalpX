@@ -4,7 +4,9 @@ from __future__ import annotations
 import time
 from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
+import numpy as np
 import pytest
 
 from core import rapport_data as rd
@@ -144,12 +146,12 @@ def test_libelles_baisse_et_argent_engage(tmp_path):
 
 def test_drawdown_borne():
     """Rechargements après pertes : la baisse dépasse le capital au sommet, le % reste ≥ −100."""
-    serie = [(0, 100.0), (1, 0.0), (2, 100.0), (3, 0.0)]
-    flux = [(2, 100.0)]                                                     # rechargé de 100 puis reperdu
-    e, p, creux = rd.drawdown(serie, flux)
+    e, p, _, creux = rd.baisse_max(np.array([0, 1, 2, 3]), np.array([100.0, 0, 100, 0]),       # rechargé de 100
+                                   np.array([100.0, 0, 0, -100]), [(2, 100.0)])                # puis reperdu
     assert e == -200 and p == -100 and creux == 3
-    e, p, _ = rd.drawdown([(0, 1000.0), (1, 900.0), (2, 1100.0)], [])
-    assert e == -100 and p == -10
+    v = np.array([1000.0, 900.0, 1100.0])
+    e, p, pic, creux = rd.baisse_max(np.array([0, 1, 2]), v, v, [])
+    assert e == -100 and p == -10 and (pic, creux) == (0, 1)
 
 
 def test_periode_commence_a_l_activite(tmp_path):
@@ -251,7 +253,7 @@ def test_pdf_longue_periode(tmp_path):
         db.add_balance("1_a", 300 + (i % 400), 0, 0, 1, "A", ts=t)
         db.add_balance("2_b", 500 + (i % 250), 0, 0, 1, "A", ts=t)
     data = rd.collecter(db, [_view("1_a", 400), _view("2_b", 600)], t0, now)
-    assert len(data["courbe"]) <= rd.POINTS + 2
+    assert len(data["courbe"]) <= rd.POINTS + 2 * (rd.MAX_JOURS + 1) + 4           # + fins de journée, sommet et creux
     k = rapport_pdf.calculer(data)
     assert k["nb_jours"] > rapport_pdf.SEMAINES_DES and len(k["pnl_mois"]) >= 32
     assert rapport_pdf.pnl_barres(k)[2] == 5.0
@@ -538,3 +540,65 @@ def test_wallet_estime_dans_telegram(tmp_path):
     _ouvrir(db, views, 1, now - DAY, 350)
     txt = asyncio.run(rapport_ui.poche_texte(router))
     assert "Wallet estimé : <b>38.20</b> (saisi 41.70 le " in txt and "-3.50 depuis" in txt
+
+
+# ------------------------------------------------------------------ Bot 4.36.1 : baisses calculées sur tous les relevés
+def _marche(tmp_path, now, jours=40):
+    """2 comptes relevés chaque minute, équité en marche aléatoire (graine fixe) ; chute de 2 min à J-20 sur les deux ; un
+    3e ouvert à J-9,3 ; rechargement noté 30 min APRÈS le solde qui le contient à J-15."""
+    import random
+    rnd = random.Random(7)
+    db = Database(tmp_path / "m.db")
+    t0 = now - jours * DAY
+    lignes = []
+    for iid, base, debut in (("1_a", 500.0, t0), ("2_b", 800.0, t0), ("3_c", 350.0, int(now - 9.3 * DAY))):
+        db.add_instance(Instance(iid, int(iid[0]), "s", iid, "x", int(debut), "9", DEMARRE))
+        solde = base
+        for n, ts in enumerate(range(int(debut), now, 60)):
+            solde = round(solde + rnd.gauss(0.001, 0.15), 2)
+            if iid == "1_a" and n == (jours - 15) * 1440:
+                solde = round(solde + 200, 2)
+                _cash(db, iid, ts + 1800, 200, solde)
+            chute = 120 if iid != "3_c" and 0 <= ts - (now - 20 * DAY) < 120 else 0
+            lignes.append((iid, ts, solde, round(solde - abs(rnd.gauss(0, 4)) - chute, 2), 0, 1, "A"))
+    db._cx.executemany("INSERT INTO balances VALUES(?,?,?,?,?,?,?)", lignes)
+    db._cx.commit()
+    return db
+
+
+def test_baisses_identiques_d_un_rapport_a_l_autre(tmp_path):
+    """Même historique, rapports générés à des heures différentes : baisses, dépôt initial et heure d'ouverture identiques."""
+    from core import rapport_pdf
+    now = int(time.time())
+    db = _marche(tmp_path, now)
+    vus = []
+    for plus_tard in (0, 1234, 8400, 5 * H + 17):
+        data = rd.collecter(db, [], now - 40 * DAY, now + plus_tard)
+        k = rapport_pdf.calculer(data)
+        vus.append((round(k["dd_eur"], 2), round(k["dd_pct"], 2), k["dd_du"], k["dd_au"],
+                    tuple((c["dd_eur"], c["dd_max"], c["date_ajout"]) for c in data["comptes"]),
+                    tuple((m["date"], m["type"], m["montant"]) for m in data["mouvements"]),
+                    tuple((j, round(v, 2)) for j, v in k["pnl_jour"][:-2])))
+    assert all(v == vus[0] for v in vus)
+    # chute de 2 minutes sur deux comptes : vue en entier, et le dépôt noté en retard n'est ni un gain ni une perte
+    assert -300 < vus[0][0] <= -240 and abs((vus[0][3] - datetime.fromtimestamp(now - 20 * DAY)).total_seconds()) < DAY
+    par_compte = [c[0] for c in vus[0][4]]
+    assert -160 < par_compte[0] <= -120 and -160 < par_compte[1] <= -120 and -60 < par_compte[2] < 0
+    premier = db.balances_tous("3_c", 0, now)[0]
+    assert vus[0][4][2][2] == datetime.fromtimestamp(premier[0], ZoneInfo("Europe/Paris")).replace(tzinfo=None)
+    assert [m[2] for m in vus[0][5] if m[1] in ("apport", "initial")][-1] == pytest.approx(premier[1])
+
+
+def test_premier_solde_a_zero_avant_connexion(tmp_path):
+    """Solde lu à 0 avant la première connexion : le dépôt initial est le premier vrai solde, pas un gain."""
+    now = int(time.time())
+    db = _marche(tmp_path, now, jours=12)
+    db.add_instance(Instance("4_d", 4, "s", "D", "x", now - 5 * DAY, "9", DEMARRE))
+    for i, ts in enumerate(range(now - 5 * DAY, now - 5 * DAY + 200 * 60, 60)):
+        solde = 0.0 if i < 3 else 360.0
+        db.add_balance("4_d", solde, solde, 0, 1, "A", ts=ts)
+    _cash(db, "4_d", now - 5 * DAY + 600, 360, 360)                        # même argent, noté ensuite par l'EA
+    data = rd.collecter(db, [], now - 12 * DAY, now)
+    assert [(m["type"], m["montant"]) for m in data["mouvements"] if m["compte"] == "D"] == [("apport", 360.0)]
+    c = next(c for c in data["comptes"] if c["numero"] == "D")
+    assert c["dd_eur"] == 0 and c["solde_fin"] == 360
