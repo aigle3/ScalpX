@@ -191,7 +191,9 @@ class PsutilProcesses:
         return [self.wine.cmd, str(exe), *conv], w.env(opts), {"start_new_session": True}
 
     def stale_wineservers(self) -> list[psutil.Process]:
-        """Bot 4.34.0 : wineservers plus anciens que l'écran virtuel (Xvfb relancé après eux)."""
+        """Bot 4.34.0 : wineservers plus anciens que l'écran virtuel (Xvfb relancé après eux).
+        Bot 4.34.1 : c'est le PLUS ANCIEN Xvfb qui compte. Xvfb crée par moments un processus fils très bref qui porte son nom :
+        pris pour un redémarrage le 24/12, il a fait arrêter 22 terminaux à tort."""
         x, servers = [], []
         for p in own_procs("name", "create_time"):
             name = (p.info.get("name") or "").lower()
@@ -199,7 +201,7 @@ class PsutilProcesses:
                 x.append(p.info.get("create_time") or 0.0)
             elif name == "wineserver":
                 servers.append(p)
-        return [p for p in servers if x and (p.info.get("create_time") or 0.0) < max(x) - 1.0]
+        return [p for p in servers if x and (p.info.get("create_time") or 0.0) < min(x) - 1.0]
 
     def renew_wine(self) -> int:
         """Écran virtuel relancé après Wine : le bureau Wine commun a disparu et les terminaux lancés ensuite se ferment entre

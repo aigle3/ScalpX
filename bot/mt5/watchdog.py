@@ -47,6 +47,8 @@ def journal_tail(folder: str, lines: int = 6, width: int = 160) -> str:
 
 
 class Watchdog:
+    STALE_CONFIRM_S = 5.0
+
     def __init__(self, cfg: Config, db: Database, mgr: InstanceManager, status: StatusReader, alert: Alert) -> None:
         self.cfg, self.db, self.mgr, self.status, self.alert = cfg, db, mgr, status, alert
         self._restarts: dict[str, deque[float]] = defaultdict(deque)
@@ -171,23 +173,43 @@ class Watchdog:
             if self.mgr.is_running(inst):
                 continue
             self._queue.append(inst.id)
+        self._queue = self._by_positions(self._queue)
         queued = list(self._queue)
         await self._drain()
         return queued
 
+    def _by_positions(self, ids: list[str]) -> list[str]:
+        """Bot 4.34.1 : comptes avec des positions ou des ordres (dernier statut connu) relancés en premier."""
+        def last(iid: str) -> int:
+            st = self.status.read(iid)
+            return 0 if st is None else -(2 if st.positions else 1 if st.ordres else 0)
+        return sorted(ids, key=last)
+
     async def _renew_wine(self) -> None:
         """Bot 4.34.0 : écran virtuel relancé après Wine → Wine arrêté en entier, terminaux relancés 2 par 2 ensuite."""
-        renew = getattr(self.mgr.procs, "renew_wine", None)
-        if renew is None:
+        renew, stale = getattr(self.mgr.procs, "renew_wine", None), getattr(self.mgr.procs, "stale_wineservers", None)
+        if renew is None or stale is None:
             return
         try:
+            # Bot 4.34.1 : un vrai redémarrage de l'écran virtuel ferme tous les terminaux. Plusieurs terminaux en marche = Wine va
+            # bien : jamais arrêté. Et le constat doit tenir 5 s.
+            if not await asyncio.to_thread(stale):
+                return
+            await asyncio.sleep(self.STALE_CONFIRM_S)
+            if not await asyncio.to_thread(stale):
+                return
+            alive = sum(self.mgr.is_running(i) for i in self.db.list())
+            if alive > 1:
+                log.warning("écran virtuel plus récent que Wine, mais %d terminaux en marche : Wine laissé en place", alive)
+                return
             n = await asyncio.to_thread(renew)
         except Exception:
             log.exception("remise à neuf de Wine")
             return
         if n:
             log.warning("écran virtuel relancé après Wine : Wine arrêté pour repartir à neuf (%d)", n)
-            self._queue = [i.id for i in self.db.list(states=(DEMARRE,)) if self.mgr.folder_ok(i) and not self.mgr.is_running(i)]
+            self._queue = self._by_positions([i.id for i in self.db.list(states=(DEMARRE,))
+                                              if self.mgr.folder_ok(i) and not self.mgr.is_running(i)])
             await self.alert("", "WINE", "🍷 L'écran virtuel a redémarré : Wine est remis à neuf, les terminaux reviennent 2 par 2.", 2)
 
     # ---- Bot 4.34.0 : jamais plus de launch_group terminaux en chargement à cause d'une relance automatique.

@@ -1184,8 +1184,11 @@ def test_wine_remis_a_neuf_si_l_ecran_virtuel_est_plus_recent(tmp_path, monkeypa
         time.sleep(0.6)
         assert procs.renew_wine() == 0                                 # ordre normal : rien
         time.sleep(1.2)
-        ps.append(fake("Xvfb"))                                        # écran virtuel relancé après Wine
+        ps.append(fake("Xvfb"))                                        # fils bref de Xvfb, même nom : pas un redémarrage
         time.sleep(0.6)
+        assert procs.stale_wineservers() == [] and procs.renew_wine() == 0
+        ps[0].kill()
+        ps[0].wait()                                                   # l'ancien écran a disparu : le nouveau est plus récent
         assert procs.renew_wine() == 1
         assert (tmp_path / "appels").read_text().strip() == f"-k {main}"
         assert ps[1].wait(5) != 0                                      # toujours là après « -k » : arrêté de force
@@ -1196,7 +1199,7 @@ def test_wine_remis_a_neuf_si_l_ecran_virtuel_est_plus_recent(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_apres_remise_a_neuf_de_wine_tous_en_file(stack):
+async def test_apres_remise_a_neuf_de_wine_tous_en_file(stack, monkeypatch):
     cfg, db, procs, status, cmdq, mgr, ea = stack
     cfg.timing.launch_group = 2
     for i in range(1, 6):
@@ -1211,10 +1214,36 @@ async def test_apres_remise_a_neuf_de_wine_tous_en_file(stack):
         procs.running.clear()                                          # Wine arrêté : tous les terminaux fermés
         return 1
     procs.renew_wine = renew
+    procs.stale_wineservers = lambda: [1] if left else []
+    monkeypatch.setattr(Watchdog, "STALE_CONFIRM_S", 0)
     procs.launches.clear()
     mgr.launched_at.clear()
     al = Alerts()
     wd = Watchdog(cfg, db, mgr, status, al)
     await wd.tick()
+    assert procs.launches == [] and left == [1]                        # Bot 4.34.1 : 5 terminaux en marche : Wine intouché
+    for i in db.list()[:4]:
+        procs.running.discard(__import__("mt5.procs", fromlist=["x"]).norm_path(mgr.exe(i)))
+    n = []
+    monkeypatch.setattr(procs, "stale_wineservers", lambda: n.append(1) or ([1] if len(n) == 1 else []))
+    await wd._renew_wine()
+    assert left == [1] and wd._queue == []                             # constat d'un instant, pas confirmé : rien
+    monkeypatch.setattr(procs, "stale_wineservers", lambda: [1] if left else [])
+    await wd.tick()
     assert len(procs.launches) == 2 and len(wd._queue) == 3
     assert [k for _, k, _, _ in al.items] == ["WINE"] and not any(wd._restarts.values())   # pas compté, pas d'alerte par compte
+
+
+@pytest.mark.asyncio
+async def test_comptes_avec_positions_relances_en_premier(stack):
+    from types import SimpleNamespace as NS
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    cfg.timing.launch_group = 1
+    insts = [seed(stack, i, "Demo-Server 1", running=False) for i in range(1, 4)]
+    old = {insts[1].id: NS(positions=0, ordres=3), insts[2].id: NS(positions=16, ordres=5)}
+    launched = set()
+    status.read = lambda iid: None if iid in launched else old.get(iid)
+    procs.on_launch = lambda exe, ini: launched.update(i.id for i in insts if exe.parent == Path(i.folder))
+    wd = Watchdog(cfg, db, mgr, status, Alerts())
+    assert await wd.startup_launch() == [insts[2].id, insts[1].id, insts[0].id]
+    assert [x[0] for x in procs.launches] == [Path(insts[2].folder).name]
