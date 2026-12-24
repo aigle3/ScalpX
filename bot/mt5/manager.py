@@ -21,6 +21,7 @@ class InstanceManager:
     def __init__(self, cfg: Config, db: Database, procs: ProcessAPI, status: StatusReader, cmdq: CommandQueue) -> None:
         self.cfg, self.db, self.procs, self.status, self.cmdq = cfg, db, procs, status, cmdq
         self.launched_at: dict[str, float] = {}   # Bot 4.32.0 : heure du dernier lancement (surveillance : chargement en cours)
+        self.moving: set[str] = set()             # Bot 4.34.3 : comptes en cours de changement de groupe Wine
         self.meter = None                 # Bot 4.31.0 : mesure des démarrages (LaunchMeter), posée par main.py
 
     # ---- chemins

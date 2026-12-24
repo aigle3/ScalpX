@@ -387,7 +387,7 @@ class Watchdog:
                 continue
             running = self.mgr.is_running(inst)
             if not running:
-                if inst.id in self._queue or not self._room(time.time()):
+                if inst.id in self.mgr.moving or inst.id in self._queue or not self._room(time.time()):
                     continue                             # Bot 4.34.0 : son tour viendra (pas compté comme une relance)
                 if self.can_restart(inst.id, now):
                     self._restarts[inst.id].append(now)

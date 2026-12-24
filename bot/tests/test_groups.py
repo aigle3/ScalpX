@@ -18,6 +18,28 @@ def test_repartition_par_4_quel_que_soit_le_nombre():
     assert groups.choose({1: 4}, 4, {1, 2}) == 2                    # environnement déjà créé mais vide
 
 
+def test_nombre_de_comptes_et_de_processeurs_quelconque():
+    """Bot 4.34.3 : jamais plus de groupes que de processeurs ; au-delà de 4 par processeur, charge égale partout."""
+    from collections import Counter
+    for ncpu, total, want in ((6, 10, [4, 4, 2]), (6, 24, [4] * 6), (6, 25, [5] + [4] * 5), (6, 30, [5] * 6), (4, 30, [8, 8, 7, 7]),
+                              (8, 24, [4] * 6), (8, 32, [4] * 8), (6, 100, [17] * 4 + [16] * 2)):
+        cnt: dict[int, int] = {}
+        for _ in range(total):
+            g = groups.choose(cnt, 4, None, ncpu)
+            cnt[g] = cnt.get(g, 0) + 1
+        assert sorted(cnt.values(), reverse=True) == want and len({groups.core_of(g, ncpu) for g in cnt}) == len(cnt)
+    full = {g: 4 for g in range(1, 7)}
+    assert groups.choose({**full, 3: 2}, 4, None, 6) == 3                             # compte supprimé : place reprise
+    cnt = dict(full)                                                                  # serveur réduit de 6 à 4 processeurs
+    for _ in range(8):
+        g = groups.choose(cnt, 4, None, 4)
+        cnt[g] += 1
+    load = Counter()
+    for g, c in cnt.items():
+        load[groups.core_of(g, 4)] += c
+    assert set(load.values()) == {8}
+
+
 def _prefix(p: Path, user: str) -> Path:
     (p / "drive_c" / "windows").mkdir(parents=True)
     (p / "system.reg").write_text("x")

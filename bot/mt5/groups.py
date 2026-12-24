@@ -25,6 +25,7 @@ import logging
 import os
 import shutil
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -197,13 +198,20 @@ def counts(folders: list[Path]) -> dict[int, int]:
     return out
 
 
-def choose(cnt: dict[int, int], size: int, existing: set[int] | None = None) -> int:
+def choose(cnt: dict[int, int], size: int, existing: set[int] | None = None, max_groups: int = 0) -> int:
     """Groupe pour un nouveau terminal : le moins rempli parmi ceux qui ont de la place, sinon le premier numéro libre.
-    Ex. taille 4 : 27 comptes → 7 groupes (6 × 4 + 3) ; 31 → 8 (7 × 4 + 3)."""
+    Ex. taille 4 : 27 comptes → 7 groupes (6 × 4 + 3) ; 31 → 8 (7 × 4 + 3).
+    Bot 4.34.3 : max_groups (nombre de processeurs) : au-delà, un groupe de plus partagerait un processeur déjà pris et le
+    chargerait seul ; les groupes grandissent donc également. Ex. 6 processeurs : 24 → 6 × 4, 30 → 6 × 5, 48 → 6 × 8."""
     groups = set(cnt) | set(existing or ())
     room = [g for g in groups if cnt.get(g, 0) < size]
     if room:
         return min(room, key=lambda g: (cnt.get(g, 0), g))
+    if max_groups and len(groups) >= max_groups:
+        load = [0] * max_groups                            # comptes par processeur (serveur réduit : deux groupes sur le même)
+        for g, c in cnt.items():
+            load[core_of(g, max_groups)] += c
+        return min(groups, key=lambda g: (load[core_of(g, max_groups)], cnt.get(g, 0), g))
     n = 1
     while n in groups:
         n += 1
@@ -235,7 +243,7 @@ async def assign(cfg, db, folder: Path, exclude_id: str = "", say=None, limit: i
             await asyncio.to_thread(ensure_prefix, main, cur)
             return cur
         folders = [Path(i.folder) for i in db.list() if Path(i.folder) != Path(folder) and i.id != exclude_id]
-        n = choose(counts(folders), per, existing_groups(main))
+        n = choose(counts(folders), per, existing_groups(main), os.cpu_count() or 1)
         if say and not prefix_ready(group_prefix(main, n)):
             await say(f"🍷 Préparation de l'environnement Wine n°{n} (1 à 3 min, une seule fois)…")
         await asyncio.to_thread(ensure_prefix, main, n)
@@ -254,7 +262,7 @@ def summary(cfg, db) -> str:
     if not cnt:
         return f"🍷 Wine : un seul environnement ({len(folders)} terminal(aux)) · répartition par {per} à venir"
     parts = " · ".join(str(cnt[g]) for g in sorted(cnt))
-    return (f"🍷 Wine : {len(cnt)} environnement(s) ({parts}, {per} max chacun)"
+    return (f"🍷 Wine : {len(cnt)} environnement(s) ({parts})"
             + (f" · {rest} encore dans le principal" if rest else ""))
 
 
@@ -262,6 +270,17 @@ def pending(ctx) -> list:
     """Comptes à placer dans un groupe (ceux qui n'ont pas pu s'y connecter ne sont pas réessayés en boucle)."""
     return [i for i in ctx.db.list() if group_of(Path(i.folder)) == 0 and ctx.mgr.folder_ok(i)
             and i.desired_state != "EN_CREATION" and i.id not in FAILED]
+
+
+@contextmanager
+def _moving(mgr, iid: str):
+    """Compte en cours de déplacement : la surveillance ne le relance pas entre son arrêt et son lancement."""
+    s = getattr(mgr, "moving", set())
+    s.add(iid)
+    try:
+        yield
+    finally:
+        s.discard(iid)
 
 
 async def rebalance(ctx, say=None, wait_s: float = 900.0) -> list[str]:
@@ -291,12 +310,13 @@ async def rebalance(ctx, say=None, wait_s: float = 900.0) -> list[str]:
                 mgr.launch(inst)
             report.append(f"✅ {inst.label} → n°{n}" + ("" if want_run else " (arrêté)"))
             continue
-        r = await mgr.stop(inst, force=False, set_desired=None)
-        if r == "attente_cloture":
-            report.append(f"⏳ {inst.label} : clôture au seuil d'arrêt en cours, passera dans le n°{n} à sa prochaine relance")
-            continue
-        if not mgr.is_running(inst):                       # le watchdog a pu le relancer entre-temps (déjà dans son groupe)
-            mgr.launch(inst)
+        with _moving(mgr, inst.id):
+            r = await mgr.stop(inst, force=False, set_desired=None)
+            if r == "attente_cloture":
+                report.append(f"⏳ {inst.label} : clôture au seuil d'arrêt en cours, passera dans le n°{n} à sa prochaine relance")
+                continue
+            if not mgr.is_running(inst):
+                mgr.launch(inst)
         if await _connected(status, inst.id, wait_s):
             report.append(f"✅ {inst.label} → n°{n}")
             continue
@@ -399,10 +419,11 @@ def trial_accounts(ctx, n: int = GROUP) -> list:
 
 async def _timed_restart(ctx, inst, wait_s: float) -> float | None:
     """Redémarre un compte ; secondes entre le lancement et le compte connecté (None : pas connecté ou pas redémarré)."""
-    if await ctx.mgr.stop(inst, force=False, set_desired=None) == "attente_cloture":
-        return None
-    if not ctx.mgr.is_running(inst):                       # sinon : déjà relancé par la surveillance
-        ctx.mgr.launch(inst)
+    with _moving(ctx.mgr, inst.id):
+        if await ctx.mgr.stop(inst, force=False, set_desired=None) == "attente_cloture":
+            return None
+        if not ctx.mgr.is_running(inst):
+            ctx.mgr.launch(inst)
     t0 = ctx.mgr.launched_at.get(inst.id, time.time())
     return round(time.time() - t0, 1) if await _connected(ctx.status, inst.id, wait_s) else None
 

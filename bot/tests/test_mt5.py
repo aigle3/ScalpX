@@ -1247,3 +1247,16 @@ async def test_comptes_avec_positions_relances_en_premier(stack):
     wd = Watchdog(cfg, db, mgr, status, Alerts())
     assert await wd.startup_launch() == [insts[2].id, insts[1].id, insts[0].id]
     assert [x[0] for x in procs.launches] == [Path(insts[2].folder).name]
+
+
+@pytest.mark.asyncio
+async def test_compte_en_deplacement_pas_relance_par_la_surveillance(stack):
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    inst = seed(stack, running=False)
+    wd = Watchdog(cfg, db, mgr, status, Alerts())
+    mgr.moving.add(inst.id)
+    await wd.tick()
+    assert procs.launches == []
+    mgr.moving.discard(inst.id)
+    await wd.tick()
+    assert len(procs.launches) == 1
