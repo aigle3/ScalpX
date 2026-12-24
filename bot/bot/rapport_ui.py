@@ -157,11 +157,19 @@ def _esc(s: str) -> str:
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def poche_texte(router) -> str:
+async def poche_texte(router) -> str:
     from core import poche
     d = poche.lire(router.ctx.db)
-    b = poche.bilan(d, time.time())
+    now = time.time()
+    b = poche.bilan(d, now)
     tz = _tz(router)
+    est = None
+    if b["wallet_ts"]:                                     # même estimation que le rapport PDF (hors de la boucle du bot)
+        try:
+            est = await asyncio.to_thread(rd.poche_du_jour, router.ctx.db, router.ctx.views(), int(now),
+                                          router.ctx.cfg.reports.timezone)
+        except Exception:
+            log.exception("wallet estimé")
     lignes = ["👛 <b>Ta poche et le wallet</b>",
               "Ce qui sort vraiment de ta poche (carte, virement) ou revient sur ta banque, en <b>vrais euros</b>. Les "
               "dépôts et retraits des comptes MT5 passent par le wallet du courtier : ce n'est que de l'argent qui circule.", ""]
@@ -175,6 +183,13 @@ def poche_texte(router) -> str:
     lignes += ["", f"Mis de ta poche : <b>{b['depots']:.2f}</b> · retiré vers ta banque : <b>{b['retraits']:.2f}</b>",
                "Wallet : " + (f"<b>{b['wallet']:.2f}</b> (au {datetime.fromtimestamp(b['wallet_ts'], tz):%d/%m %H:%M})"
                               if b["wallet_ts"] else "non renseigné")]
+    if est and est["wallet_estime"]:
+        lignes[-1] = (f"Wallet estimé : <b>{est['wallet']:.2f}</b> (saisi {est['wallet_saisi']:.2f} le "
+                      f"{datetime.fromtimestamp(b['wallet_ts'], tz):%d/%m %H:%M}, {est['wallet_depuis']:+.2f} depuis : comptes "
+                      "ouverts ou rechargés, retraits)")
+        if est["wallet_manque"]:
+            lignes.append(f"⚠️ Il manque {est['wallet_manque']:.2f} : dépôt de ta poche non saisi, ou solde du wallet à "
+                          "remettre à jour.")
     cent = d.get("cent")
     devise = next((v.st.devise for v in router.ctx.views() if v.st and v.st.devise), "")
     auto = poche.est_cent({"cent": None}, devise)
@@ -195,15 +210,15 @@ async def poche_cb(router, sub: str) -> str:
     if sub == "pund":
         what = poche.annuler(router.ctx.db)
         await router.sender.send(router.chat_id, (f"↩️ Annulé : {what}.\n\n" if what else "Rien à annuler.\n\n")
-                                 + poche_texte(router), _poche_kb(), True)
+                                 + await poche_texte(router), _poche_kb(), True)
         return ""
     if sub == "poche":
-        await router.sender.send(router.chat_id, poche_texte(router), _poche_kb(), True)
+        await router.sender.send(router.chat_id, await poche_texte(router), _poche_kb(), True)
         return ""
     if sub == "pcent":                                     # auto → oui → non → auto
         cur = poche.lire(router.ctx.db).get("cent")
         poche.regler_cent(router.ctx.db, True if cur is None else (False if cur else None))
-        await router.sender.send(router.chat_id, poche_texte(router), _poche_kb(), True)
+        await router.sender.send(router.chat_id, await poche_texte(router), _poche_kb(), True)
         return ""
     router.awaiting_pdf = {"pdep": "dep", "pret": "ret", "pwal": "wal"}[sub]
     if sub == "pwal":
@@ -236,4 +251,4 @@ async def poche_text(router, text: str, mode: str) -> None:
         await router.sender.send(router.chat_id, f"❌ Non reconnu : <code>{_esc(exc)}</code>\nRenvoie le texte corrigé.",
                                  None, True)
         return
-    await router.sender.send(router.chat_id, msg + "\n\n" + poche_texte(router), _poche_kb(), True)
+    await router.sender.send(router.chat_id, msg + "\n\n" + await poche_texte(router), _poche_kb(), True)

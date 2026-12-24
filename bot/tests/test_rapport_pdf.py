@@ -415,3 +415,126 @@ def test_vide_avant_la_periode(tmp_path):
 def test_taux_jamais_arrondi_a_100():
     from core.rapport_pdf import taux
     assert taux(100) == "100 %" and taux(99.97) == "99,9 %" and taux(99.56) == "99,6 %"
+
+
+# ------------------------------------------------------------------ Bot 4.36.0 : wallet estimé depuis le dernier solde saisi
+def _wallet(tmp_path, now, saisi=41.70, il_y_a=2 * DAY):
+    """Un compte cent suivi depuis 20 jours (500 cents), wallet saisi il y a `il_y_a` secondes."""
+    from core import poche
+    db = Database(tmp_path / "w.db")
+    db.add_instance(Instance("1_a", 1, "s", "Alpha", "x", int(now - 30 * DAY), "9", DEMARRE))
+    for h in range(20 * 24):
+        db.add_balance("1_a", 500, 500, 0, 1, "ACTIF", ts=int(now - 20 * DAY + h * H))
+    poche.ajouter(db, [(int(now - 25 * DAY), 30.0)], 1)
+    poche.regler_cent(db, True)
+    poche.regler_wallet(db, saisi, now - il_y_a)
+    return db, [_view("1_a", 500)]
+
+
+def _ouvrir(db, views, i, ts, montant, created=None):
+    iid = f"9_{i}"
+    db.add_instance(Instance(iid, 90 + i, "s", f"Neuf{i}", "x", int(created or ts), "9", DEMARRE))
+    for t in range(int(ts), int(time.time()), 1800):
+        db.add_balance(iid, montant, montant, 0, 1, "ACTIF", ts=t)
+    views.append(_view(iid, montant))
+
+
+def _rapport(db, views, now, jours=20):
+    from core import rapport_pdf
+    data = rd.collecter(db, views, int(now - jours * DAY), int(now), "Europe/Paris", "Martin")
+    return data, data["poche"], rapport_pdf.calculer(data)
+
+
+def test_wallet_deduit_les_comptes_ouverts(tmp_path):
+    """Cas réel du 24/12 : 41,70 saisis, puis 4 comptes ouverts (3,50 + 3,60 + 3,70 + 3,80) → 27,10."""
+    from core import rapport_pdf
+    now = time.time()
+    db, views = _wallet(tmp_path, now)
+    avant = _rapport(db, views, now)[2]["total"]
+    for i, m in enumerate((350, 360, 370, 380)):
+        _ouvrir(db, views, i, now - DAY, m)
+    data, p, k = _rapport(db, views, now)
+    assert p["wallet"] == pytest.approx(27.10) and p["wallet_saisi"] == 41.70 and p["wallet_estime"]
+    assert p["wallet_depuis"] == pytest.approx(-14.60) and p["wallet_manque"] == 0
+    assert k["total"] == pytest.approx(avant)                              # l'argent a seulement changé de place
+    # « autres » : écart déjà présent à la saisie, sans les 14,60 ; les quatre parts font toujours le gain réel
+    assert p["autres"] == pytest.approx(41.70)
+    assert (p["trading_suivi"] + p["avant_suivi"] + p["corrections"] + p["autres"]) == pytest.approx(k["gain_total"], abs=0.01)
+    # même wallet quelle que soit la période, et sur l'écran Telegram
+    assert _rapport(db, views, now, jours=1)[1]["wallet"] == pytest.approx(27.10)
+    assert rd.poche_du_jour(db, views, int(now))["wallet"] == pytest.approx(27.10)
+    assert rapport_pdf.wallet_libelle(p) == "Wallet estimé" and "41,70" in rapport_pdf.wallet_note(p)
+    pytest.importorskip("reportlab")
+    assert rapport_pdf.generer(data)[:5] == b"%PDF-"
+
+
+def test_wallet_mouvements_apres_la_saisie(tmp_path):
+    """Rechargement −1, retrait +2, dépôt de la poche +10, banque −3 ; transfert interne et correction sans effet."""
+    from core import poche
+    now = time.time()
+    db, views = _wallet(tmp_path, now, il_y_a=2 * DAY)
+    _ouvrir(db, views, 1, now - 10 * DAY, 500)
+    _cash(db, "1_a", now - 3 * DAY, 400, 900)                              # avant la saisie : déjà compris
+    _cash(db, "1_a", now - 40 * H, 100, 600)
+    _cash(db, "1_a", now - 30 * H, -200, 400)
+    _cash(db, "1_a", now - 20 * H, -300, 200)                              # transfert vers l'autre compte
+    _cash(db, "9_1", now - 20 * H + 300, 300, 800)
+    _cash(db, "9_1", now - 10 * H, 6.06, 0.0)                              # remise à zéro par le courtier
+    poche.ajouter(db, [(int(now - 5 * H), 10.0)], 1)
+    poche.ajouter(db, [(int(now - 4 * H), 3.0)], -1)
+    p = _rapport(db, views, now)[1]
+    assert p["wallet"] == pytest.approx(41.70 - 1 + 2 + 10 - 3)
+    poche.regler_wallet(db, 50, now)                                       # nouvelle saisie : on repart d'elle
+    p = _rapport(db, views, now)[1]
+    assert p["wallet"] == 50 and not p["wallet_estime"]
+
+
+def test_wallet_saisi_juste_apres_le_mouvement(tmp_path):
+    """Mouvement fait avant la saisie mais noté après : pas déduit deux fois."""
+    now = time.time()
+    db, views = _wallet(tmp_path, now, il_y_a=2 * H + 600)
+    saisie = int(now - 2 * H - 600)
+    db.add_balance("1_a", 700, 700, 0, 1, "ACTIF", ts=saisie - 60)         # solde déjà rechargé à la saisie
+    _cash(db, "1_a", saisie + 600, 200, 700)
+    _ouvrir(db, views, 1, saisie + 300, 350, created=saisie - 120)         # ajouté avant, premier solde lu après
+    assert _rapport(db, views, now)[1]["wallet"] == 41.70
+    db.add_balance("1_a", 700, 700, 0, 1, "ACTIF", ts=saisie + 1000)
+    _cash(db, "1_a", saisie + 1200, 100, 800)                              # vraiment fait après
+    assert _rapport(db, views, now)[1]["wallet"] == pytest.approx(40.70)
+
+
+def test_wallet_compte_recree(tmp_path):
+    """Compte supprimé puis recréé avec son argent, ou restauré : rien n'est passé par le wallet."""
+    now = time.time()
+    db, views = _wallet(tmp_path, now, il_y_a=3 * DAY)
+    _ouvrir(db, views, 1, now - 10 * DAY, 400)
+    db._exec("DELETE FROM balances WHERE iid='9_1' AND ts>?", (int(now - 2 * DAY),))
+    for h in range(24):
+        db.add_balance("9_1", 450, 450, 0, 1, "ACTIF", ts=int(now - DAY + h * H))
+    db._exec("INSERT INTO absences(iid,left_ts,back_ts) VALUES('9_1',?,?)", (int(now - 2 * DAY), int(now - DAY)))
+    data, p, _ = _rapport(db, views, now)
+    assert sorted(m["type"] for m in data["mouvements"] if m["compte"] == "Neuf1")[-1] == "sortie"
+    assert p["wallet"] == 41.70
+
+
+def test_wallet_jamais_negatif(tmp_path):
+    from core import rapport_pdf
+    now = time.time()
+    db, views = _wallet(tmp_path, now, saisi=2.0)
+    _ouvrir(db, views, 1, now - DAY, 500)
+    p = _rapport(db, views, now)[1]
+    assert p["wallet"] == 0 and p["wallet_manque"] == pytest.approx(3.0)
+    assert "il manque 3,00" in rapport_pdf.wallet_note(p)
+
+
+def test_wallet_estime_dans_telegram(tmp_path):
+    import asyncio
+    from bot import rapport_ui
+    now = time.time()
+    db, views = _wallet(tmp_path, now)
+    router = SimpleNamespace(ctx=SimpleNamespace(db=db, views=lambda: views,
+                                                 cfg=SimpleNamespace(reports=SimpleNamespace(timezone="Europe/Paris"))))
+    assert "Wallet : <b>41.70</b>" in asyncio.run(rapport_ui.poche_texte(router))
+    _ouvrir(db, views, 1, now - DAY, 350)
+    txt = asyncio.run(rapport_ui.poche_texte(router))
+    assert "Wallet estimé : <b>38.20</b> (saisi 41.70 le " in txt and "-3.50 depuis" in txt

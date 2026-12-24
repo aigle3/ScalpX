@@ -12,6 +12,7 @@
     sortie          solde d'un compte supprimé pendant la période ; s'il est recréé ensuite, son solde au retour est un
                     « apport » (rien si le solde n'a pas bougé). Compte recréé après une restauration : suivi continu
     transfert_out / transfert_in   retrait d'un compte suivi (30 min) d'un dépôt du même montant sur un autre
+- Wallet du courtier : dernier solde saisi, corrigé des mouvements faits depuis (`estimer_wallet`, Bot 4.36.0).
 - Comptes vidés (stop-out, revu en 4.28.1) : solde tombé à ≤ VIDE alors qu'il dépassait VIDE_AVANT (24 h, retraits
   déduits), et qui ne remonte pas tout seul (sinon : simple coupure de connexion). Le dépôt qui le recharge peut être
   noté APRÈS le nouveau solde (terminal garé, relancé) : il est reconnu par le solde d'avant dépôt donné par l'EA.
@@ -160,8 +161,9 @@ def _absence(db, iid: str, depart: int, retour: int, pts: list, mv: list[dict]) 
     if avant is None or revenu is None or revenu["ts"] > pts[-1][0] or abs(revenu["balance"] - avant) <= 0.01:
         return pts
     t = int(revenu["ts"])
-    mv += [dict(ts=depart, type="sortie", montant=round(avant, 2)),
-           dict(ts=t, type="apport", montant=round(float(revenu["balance"]), 2))]
+    reste = avant > VIDE                             # l'argent est resté sur le compte : rien n'est passé par le wallet
+    mv += [dict(ts=depart, type="sortie", montant=round(avant, 2), hors_wallet=reste),
+           dict(ts=t, type="apport", montant=round(float(revenu["balance"]), 2), hors_wallet=reste)]
     zero = [(z, 0.0, 0.0) for z in (depart + 200,) if z < t - 200]       # hors de la marge de _hors_mouvements
     return sorted([p for p in pts if p[0] <= depart or p[0] >= t] + zero)
 
@@ -300,6 +302,40 @@ def _transferts(acc: list[dict]) -> None:
             d["type"], d["autre"] = "transfert_in", b["label"]
 
 
+def _deja_dans_solde(db, iid: str, f: dict, ts: int | None) -> bool:
+    """Mouvement noté dans l'heure qui suit `ts` alors que le solde du compte le contenait déjà à `ts` : il a donc été
+    fait avant (la saisie du wallet, faite à `ts`, en tient déjà compte)."""
+    if ts is None or f["apres"] is None or not ts < f["ts"] <= ts + RETARD_DEPOT:
+        return False
+    vu = db.balance_before(iid, ts + 1)
+    return vu is not None and abs(vu - f["apres"]) < abs(vu - _avant_depot(f))
+
+
+def estimer_wallet(b: dict, mouvements: list[dict], poche_mv: list[dict], now: int) -> None:
+    """Complète `b` (poche.bilan) : wallet aujourd'hui = dernier solde saisi, corrigé des mouvements faits depuis.
+    L'argent d'un compte ouvert ou rechargé vient toujours du wallet ; les retraits y retournent ; un dépôt de la poche
+    y entre et un retrait vers la banque en sort. Sans effet : soldes initiaux, corrections du courtier.
+    `mouvements` : tout l'historique suivi, en vrais euros. Le wallet ne descend pas sous 0 : `wallet_manque` dit alors
+    combien il manque (dépôt de la poche non saisi, ou solde saisi trop ancien)."""
+    b.update(wallet_saisi=b["wallet"], wallet_depuis=0.0, wallet_manque=0.0, wallet_estime=False)
+    w_ts = b["wallet_ts"]
+    if w_ts is None:
+        return
+    effets = [-SIGNE[m["type"]] * m["montant"] for m in mouvements
+              if m["type"] not in ("initial", "correction") and not m["hors_wallet"] and m["ts_wallet"] > w_ts]
+    effets += [m["montant"] for m in poche_mv if w_ts < m["ts"] <= now]
+    if not effets:
+        return
+    est = round(b["wallet_saisi"] + sum(effets), 2)
+    b.update(wallet=max(0.0, est), wallet_depuis=round(sum(effets), 2), wallet_manque=max(0.0, -est), wallet_estime=True)
+
+
+def poche_du_jour(db, views, now: int, tz: str = "Europe/Paris") -> dict | None:
+    """Poche et wallet estimé, comme dans le rapport PDF (écran 👛 de Telegram). None si rien n'est saisi."""
+    debut = db.first_balance_between(0, int(now))
+    return collecter(db, views, debut if debut is not None else int(now), int(now), tz)["poche"]
+
+
 def _hors_mouvements(pts: list, ts_mv: list[int], marge: int = 180) -> list:
     """Retire les points pris à moins de 3 min d'un mouvement (sauf le premier et le dernier) : l'événement et le
     solde qui le reflète ne sont pas lus au même instant ; un point entre les deux ferait un faux pic de performance."""
@@ -324,6 +360,10 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
 
     def dt(ts: float) -> datetime:
         return datetime.fromtimestamp(ts, z).replace(tzinfo=None)
+
+    from core import poche                            # 👛 argent de la poche de l'utilisateur et wallet du courtier
+    pd = poche.lire(db)
+    w_ts = pd["wallet"]["ts"] if pd["wallet"] else None
 
     since, now = int(since), int(now)
     demande = since
@@ -378,7 +418,9 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
             t0, b0, _ = pts[0]
             a.update(debut=0.0, t_first=t0, date_ajout=dt(t0))
             initial = debut_suivi is not None and t0 < debut_suivi + DAY
-            a["mv"].append(dict(ts=t0, type="initial" if initial else "apport", montant=round(b0, 2)))
+            # compte déjà ajouté au bot quand le wallet a été saisi, premier solde lu ensuite : argent déjà sorti du wallet
+            a["mv"].append(dict(ts=t0, type="initial" if initial else "apport", montant=round(b0, 2),
+                                ts_wallet=min(t0, int(inst.created_at))))
         else:
             debut = float(start) if start is not None else pts[0][1]
             pts.insert(0, (since, debut, debut))
@@ -393,10 +435,9 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         if coupures:                                                       # solde lu à 0 pendant une coupure : ignoré
             pts = [p for p in pts if not any(c0 <= p[0] < c1 for c0, c1 in coupures)] or pts
         for f in fl:
-            if f["montant"] < 0:
-                a["mv"].append(dict(ts=f["ts"], type="retrait", montant=round(-f["montant"], 2)))
-            else:
-                a["mv"].append(dict(ts=f["ts"], type=_classer(db, inst.id, f), montant=round(f["montant"], 2)))
+            typ = "retrait" if f["montant"] < 0 else _classer(db, inst.id, f)
+            a["mv"].append(dict(ts=f["ts"], type=typ, montant=round(abs(f["montant"]), 2),
+                                ts_wallet=w_ts if _deja_dans_solde(db, inst.id, f, w_ts) else f["ts"]))
         for c in (m for m in a["mv"] if m["type"] == "correction"):         # correction sans épisode vu : compte vidé
             if not any(v["ts"] - 3600 <= c["ts"] <= v["ts"] + 2 * DAY for v in a["vidages"]):
                 a["vidages"].append(dict(ts=c["ts"], perte=_perte(db, inst.id, c["ts"], tous)))
@@ -419,7 +460,8 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         mv = sorted(a["mv"], key=lambda m: m["ts"])
         pts = _hors_mouvements(a["pts"], [m["ts"] for m in mv])
         mouvements += [dict(date=dt(m["ts"]), compte=a["label"], type=m["type"], montant=m["montant"],
-                            autre=m.get("autre", "")) for m in mv]
+                            autre=m.get("autre", ""), ts_wallet=m.get("ts_wallet", m["ts"]),
+                            hors_wallet=m.get("hors_wallet", False)) for m in mv]
         cyc = list(cyc_rows.get(inst.id, []))                              # un transfert ne termine pas un cycle
         for m in mv:
             if m["type"] == "transfert_out":
@@ -474,8 +516,6 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
                 vidages=sorted(vidages, key=lambda v: v["date"]), symboles=dict(symboles),
                 objectifs_lances=sum(c["lances"] for c in comptes), poche=None, cent=False)
 
-    from core import poche                            # 👛 argent de la poche de l'utilisateur et wallet du courtier
-    pd = poche.lire(db)
     if poche.est_cent(pd, devise):                    # comptes cent : tous les montants MT5 en vrais euros (÷ 100)
         echelle(data, 0.01)
         data["cent"] = True
@@ -488,6 +528,7 @@ def collecter(db, views, since: int, now: int, tz: str = "Europe/Paris", preset:
         tout = data
         if debut_suivi is not None and since > debut_suivi + DAY:
             tout = collecter(db, views, debut_suivi, now, tz, preset, avec_poche=False)
+        estimer_wallet(b, tout["mouvements"], pd["mouvements"], now)
         som = Counter()
         for m in tout["mouvements"]:
             som[m["type"]] += m["montant"]

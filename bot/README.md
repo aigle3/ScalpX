@@ -73,7 +73,7 @@ chat_id. Les jetons GitHub et healthchecks.io se donnent ensuite dans Telegram (
 - **📈 Rapports** : rapport des 24 h (aussi chaque soir), courbe des soldes (48 h à 90 j), **📄 rapport PDF** consolidé de tous les comptes (synthèse, performance, risques : comptes vidés, transferts
   internes, concentration ; comptes, fiches, réglages et mouvements) ; 👛 ta poche et le wallet : dépôts par carte,
   retraits vers ta banque et solde du wallet saisis dans Telegram (capital total, gain réel depuis le début,
-  rapprochement du wallet) ; 🪙 comptes cent (montants ÷ 100 dans le rapport : auto selon la devise, oui ou non)
+  rapprochement du wallet, estimé depuis le dernier solde saisi) ; 🪙 comptes cent (montants ÷ 100 dans le rapport : auto selon la devise, oui ou non)
   (7 j, 30 j, 90 j, 6 mois, 1 an, ce mois-ci, cette année, tout, ou une date JJ/MM/AAAA ; jusqu'à 1000 jours), export CSV,
   statistiques par créneau, 🧪 backtest MT5, **🤖 optimiseur automatique**.
 - **Historique des soldes** : 1 point par minute et par compte pendant 120 jours, puis 1 point par quart d'heure jusqu'à

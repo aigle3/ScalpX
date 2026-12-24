@@ -575,6 +575,21 @@ def lignes_comptes(data):
     return rows
 
 
+def wallet_libelle(pk):
+    """« Wallet estimé » dès qu'un mouvement a suivi la dernière saisie, sinon « Wallet au JJ/MM »."""
+    if pk.get("wallet_estime"):
+        return "Wallet estimé"
+    return "Wallet" + (f" au {pk['wallet_date']:%d/%m}" if pk.get("wallet_date") else "")
+
+
+def wallet_note(pk):
+    """D'où vient le wallet estimé (vide s'il n'a pas bougé depuis la saisie)."""
+    if not pk.get("wallet_estime"):
+        return ""
+    s = f"Wallet estimé : {eur(pk['wallet_saisi'])} saisis le {pk['wallet_date']:%d/%m}, {eur(pk['wallet_depuis'], True)} depuis"
+    return s + (f" (il manque {eur(pk['wallet_manque'])})" if pk["wallet_manque"] else "")
+
+
 def dd_dates(k):
     """« du 27/11 au 01/12 » (ou « le 01/12 ») : du sommet au creux de la plus forte baisse."""
     if k["dd_du"] is None:
@@ -719,15 +734,15 @@ def rapport(data, k, flux):
         hp = 56
         carte(c, m, gy - hp, cw, hp, "Ta poche (argent réellement sorti / rentré)")
         if pk:
-            wd = f" au {pk['wallet_date']:%d/%m}" if pk.get("wallet_date") else ""
             cells = [("Mis de ta poche", eur(pk["depots"]), TH["fg_fort"]), ("Retiré vers ta banque", eur(pk["retraits"]), TH["fg_fort"]),
-                     ("Comptes (solde)", eur(k["cap_fin"]), TH["fg_fort"]), ("Wallet" + wd, eur(pk["wallet"]), TH["fg_fort"]),
+                     ("Comptes (solde)", eur(k["cap_fin"]), TH["fg_fort"]), (wallet_libelle(pk), eur(pk["wallet"]), TH["fg_fort"]),
                      ("Total aujourd'hui", eur(k["total"]), TH["c1"]), ("Gain depuis le début", eur(k["gain_total"], True),
                                                                         couleur(k["gain_total"]))]
             colw = (cw - 24) / len(cells)
             for i, (lb, v, col) in enumerate(cells):
                 txt(c, m + 12 + i * colw, gy - hp + 24, v, 8.6, "FB", col)
                 txt(c, m + 12 + i * colw, gy - hp + 13, lb, 6, "F", TH["fg"])
+            txt(c, m + 12, gy - hp + 4, wallet_note(pk), 5.8, "F", TH["warn"] if pk.get("wallet_manque") else TH["fg"])
             if abs(k["latent"]) >= 0.005:
                 txt(c, W - m - 12, gy - hp + 4, f"positions ouvertes comprises : total {eur(k['total_eq'])} · gain "
                     f"{eur(k['gain_total_eq'], True)}", 5.8, "F", TH["fg"], "r")
@@ -822,7 +837,7 @@ def rapport(data, k, flux):
                 txt(c, m + hw2 - 12, y - 34 - i * 12, v, 6.9, "FB", col, "r")
             yy = y - 34 - len(rl) * 12
             line(c, m + 12, yy + 8, m + hw2 - 12, yy + 8, TH["fg"], 0.6)
-            txt(c, m + 12, yy, "= Wallet" + (f" au {pk['wallet_date']:%d/%m}" if pk.get("wallet_date") else ""), 7.2, "FB", TH["fg_fort"])
+            txt(c, m + 12, yy, "= " + wallet_libelle(pk), 7.2, "FB", TH["fg_fort"])
             txt(c, m + hw2 - 12, yy, eur(pk["wallet"]), 7.2, "FB", TH["fg_fort"], "r")
             txt(c, m + 12, y - hr + 6, "Autres : remises, cashback, bonus, intérêts, frais (à vérifier chez le courtier).",
                 5.6, "F", TH["fg"])
