@@ -1282,7 +1282,7 @@ async def test_memoire_basse_un_terminal_ancien_a_la_fois(stack, monkeypatch):
     monkeypatch.setattr(mgr, "restart", restart)
     al = Alerts()
     wd = Watchdog(cfg, db, mgr, status, al)
-    wd._ram = lambda: ram[0]
+    wd._ram, wd._swap = lambda: ram[0], lambda: True
     await wd._relieve(now)
     assert done == [] and al.items == []                               # assez de mémoire
     ram[0] = (2300.0, 19.0)
@@ -1304,3 +1304,33 @@ async def test_memoire_basse_un_terminal_ancien_a_la_fois(stack, monkeypatch):
     cfg.timing.mem_free_pct = 0
     await wd._relieve(now + 9000)
     assert len(done) == 3
+
+
+@pytest.mark.asyncio
+async def test_memoire_seuil_selon_la_reserve(stack, monkeypatch):
+    """Bot 4.37.1 : 10 % de mémoire libre avec la réserve sur le disque, 20 % sans."""
+    from types import SimpleNamespace as NS
+    from core.config import Timing
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    assert Timing().mem_free_pct == 10
+    cfg.timing.mem_free_pct = Timing().mem_free_pct
+    inst = seed(stack, 1, "Demo-Server 1")
+    status.read = lambda k: NS(connecte=True, age_s=lambda n=None: 1, phase_cloture500=False, positions=0)
+    now, done, swap = time.time(), [], [True]
+    mgr.launched_at[inst.id] = now - 30 * 3600
+
+    async def restart(i, force=False):
+        done.append(i.id)
+        return "relance"
+    monkeypatch.setattr(mgr, "restart", restart)
+    wd = Watchdog(cfg, db, mgr, status, Alerts())
+    wd._ram, wd._swap = lambda: (1800.0, 15.0), lambda: swap[0]
+    await wd._relieve(now)
+    assert done == []                                                  # 15 % : encore de la place
+    swap[0] = False
+    await wd._relieve(now)
+    assert done == [inst.id]                                           # pas de réserve : relance dès 20 %
+    swap[0] = True
+    wd._ram = lambda: (1100.0, 9.0)
+    await wd._relieve(now + 601)
+    assert len(done) == 2

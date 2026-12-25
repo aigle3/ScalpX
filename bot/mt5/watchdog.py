@@ -163,6 +163,15 @@ class Watchdog:
         vm = psutil.virtual_memory()
         return vm.available / 2**20, vm.available * 100 / vm.total
 
+    @staticmethod
+    def _swap() -> bool:
+        """Réserve sur le disque en place (posée par 🔧 Installation système) ?"""
+        import psutil
+        try:
+            return psutil.swap_memory().total > 0
+        except Exception:                                # illisible : le plus prudent
+            return False
+
     def _up_since(self, inst) -> float:
         """Heure de lancement du terminal (relue sur le processus si le bot a redémarré depuis ; 0 = inconnue)."""
         at = self.mgr.launched_at.get(inst.id)
@@ -180,7 +189,9 @@ class Watchdog:
         if t.mem_free_pct <= 0 or now - self._mem_last < t.mem_every_s:
             return
         free, pct = self._ram()
-        if pct >= t.mem_free_pct or self._queue or self.mgr.moving or self._loading(now):
+        # Bot 4.37.1 : sans réserve sur le disque, une pointe de mémoire ferait tuer un terminal par Linux : marge doublée
+        floor = t.mem_free_pct * (1 if self._swap() else 2)
+        if pct >= floor or self._queue or self.mgr.moving or self._loading(now):
             return
         best = None
         for inst in self.db.list(states=(DEMARRE,)):
@@ -192,7 +203,7 @@ class Watchdog:
                 best = ((st.positions, since), inst)
         kind = "MEMOIRE" if best else "MEMOIRE_BASSE"
         tell = now - self._mem_told.get(kind, 0.0) > 86400
-        if tell and (best or pct < t.mem_free_pct / 2):
+        if tell and (best or pct < floor / 2):
             self._mem_told[kind] = now
             await self.alert("", kind, f"🧠 Mémoire du serveur : {free / 1024:.1f} Go libres ({pct:.0f} %). " + (
                 "Je relance les terminaux un par un, au plus un toutes les "
