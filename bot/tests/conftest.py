@@ -202,7 +202,7 @@ def cfg(tmp_path: Path) -> Config:
         paths=Paths(base=base, instances=tmp_path / "instances", archives=tmp_path / "archives",
                     common_files=common, data=tmp_path / "data"),
         mt5=MT5(servers=["Demo-Server 1", "Live-Server"], default_server="Demo-Server 1"),
-        timing=Timing(heartbeat_stale_s=5, create_timeout_s=5, stop_wait_s=1, launch_stagger_s=0, ack_timeout_s=2,
+        timing=Timing(mem_free_pct=0, heartbeat_stale_s=5, create_timeout_s=5, stop_wait_s=1, launch_stagger_s=0, ack_timeout_s=2,
                       close500_wait_max_s=2, maintenance_wait_s=2, verify_deploy_s=4, wait_online_limit_s=4, create_progress_s=0),
         alerts=Alerts(min_disk_gb=0.0),
     )

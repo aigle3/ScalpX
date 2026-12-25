@@ -74,6 +74,9 @@ class Timing(BaseModel):
                                            # Bot 4.15.2 : une seule vérification à la fois ; 4.15.3 : 20 min
     sans_prix_restart_s: int = 300         # Bot 4.14.0 : EA vivant mais AUCUN prix reçu depuis ce délai alors que d'autres comptes
                                            # en reçoivent → relance forcée du terminal, puis confirmation au retour des prix (0 = jamais)
+    mem_free_pct: int = 20                 # Bot 4.37.0 : mémoire libre du serveur sous ce % → un terminal ancien relancé à la fois (0 = jamais)
+    mem_every_s: int = 600                 # … un au plus toutes les 10 min
+    mem_min_age_s: int = 21600             # … lancé depuis 6 h au moins (un terminal récent n'a presque rien à rendre)
     watchdog_interval_s: int = 15
     events_interval_s: int = 3
     status_interval_s: int = 5

@@ -60,6 +60,8 @@ class Watchdog:
         self._flat_since: dict[str, float] = {}           # Bot 4.15.0 : compte au seuil d'arrêt sans rien d'ouvert depuis…
         self._probe: dict[str, float] = {}                # compte garé relancé pour vérifier le retrait : heure de relance
         self._queue: list[str] = []                      # Bot 4.34.0 : terminaux à relancer, launch_group à la fois
+        self._mem_last = 0.0                             # Bot 4.37.0 : dernier terminal relancé pour rendre de la mémoire
+        self._mem_told: dict[str, float] = {}            # message déjà envoyé (un par jour et par sorte)
         self._live_since: dict[tuple, float] = {}        # Bot 4.14.1 : (symbole, serveur) → depuis quand ce flux reçoit des prix
 
     def _tick_age(self, st, now: float) -> float | None:
@@ -150,6 +152,57 @@ class Watchdog:
             self._muet_limit.add(inst.id)
             await self.alert(inst.id, "LIMITE", f"🔴 {inst.label} : EA muet, mais {self.cfg.timing.restarts_per_hour} relances en 1 h : "
                                                 f"je n'insiste plus. Intervention requise.", 2)
+
+    # ---- Bot 4.37.0 : mémoire. Mesuré le 24/12 (24 terminaux) : + 200 Mo par heure tant que le marché cote, plus rien une fois
+    # fermé, jamais rendu. Sans réserve, Linux finirait par tuer un terminal au hasard. Un terminal relancé (≈ 30 s) rend ce qu'il
+    # a accumulé ; l'EA reprend sa série et son objectif, les TP restent chez le courtier.
+    @staticmethod
+    def _ram() -> tuple[float, float]:
+        """(Mo disponibles, % du total)"""
+        import psutil
+        vm = psutil.virtual_memory()
+        return vm.available / 2**20, vm.available * 100 / vm.total
+
+    def _up_since(self, inst) -> float:
+        """Heure de lancement du terminal (relue sur le processus si le bot a redémarré depuis ; 0 = inconnue)."""
+        at = self.mgr.launched_at.get(inst.id)
+        if at:
+            return at
+        find = getattr(self.mgr.procs, "find", None)
+        try:
+            return min((p.create_time() for p in find(self.mgr.exe(inst))), default=0.0) if find else 0.0
+        except Exception:                                # terminé entre-temps
+            return 0.0
+
+    async def _relieve(self, now: float) -> None:
+        """Mémoire du serveur presque pleine : relance UN terminal ancien, celui qui a le moins de positions d'abord."""
+        t = self.cfg.timing
+        if t.mem_free_pct <= 0 or now - self._mem_last < t.mem_every_s:
+            return
+        free, pct = self._ram()
+        if pct >= t.mem_free_pct or self._queue or self.mgr.moving or self._loading(now):
+            return
+        best = None
+        for inst in self.db.list(states=(DEMARRE,)):
+            st = self.status.read(inst.id)
+            if st is None or not st.connecte or st.age_s(now) > t.heartbeat_stale_s or st.phase_cloture500 or not self.mgr.is_running(inst):
+                continue
+            since = await asyncio.to_thread(self._up_since, inst)
+            if now - since >= t.mem_min_age_s and (best is None or (st.positions, since) < best[0]):
+                best = ((st.positions, since), inst)
+        kind = "MEMOIRE" if best else "MEMOIRE_BASSE"
+        tell = now - self._mem_told.get(kind, 0.0) > 86400
+        if tell and (best or pct < t.mem_free_pct / 2):
+            self._mem_told[kind] = now
+            await self.alert("", kind, f"🧠 Mémoire du serveur : {free / 1024:.1f} Go libres ({pct:.0f} %). " + (
+                "Je relance les terminaux un par un, au plus un toutes les "
+                f"{t.mem_every_s // 60} min, pour en libérer (≈ 30 s chacun, positions et objectifs gardés). Rien à faire." if best else
+                "Les terminaux viennent déjà d'être relancés : le serveur est trop petit pour ce nombre de comptes."), 1 if best else 2)
+        if best is None:
+            return
+        self._mem_last = now
+        log.warning("mémoire : %.0f Mo libres (%.0f %%) : %s relancé pour en rendre", free, pct, best[1].id)
+        await self.mgr.restart(best[1], force=False)
 
     def can_restart(self, iid: str, now: float | None = None) -> bool:
         """Limite de `restarts_per_hour` relances par heure glissante."""
@@ -370,6 +423,10 @@ class Watchdog:
             await self.park_tick(now)                    # Bot 4.15.0
         except Exception:
             log.exception("terminaux garés au seuil d'arrêt")
+        try:
+            await self._relieve(now)                     # Bot 4.37.0
+        except Exception:
+            log.exception("mémoire du serveur")
         insts = self.db.list(states=(DEMARRE,))
         sts = {i.id: self.status.read(i.id) for i in insts}
         ages = {k: self._tick_age(s, now) for k, s in sts.items()}              # flux de prix des comptes (référence)

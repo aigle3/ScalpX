@@ -157,6 +157,29 @@ else
     warn "ntsync absent de ce noyau ($(uname -r)) : Wine reste en mode classique"
 fi
 
+# Bot 4.37.0 : réserve sur le disque (swap) si le serveur n'en a aucune : sans elle, une mémoire pleine fait tuer un terminal
+# au hasard par Linux. Presque jamais utilisée (swappiness 10). Refusée par certains VPS (conteneurs) : sans gravité.
+SWAP=/swapfile-scalpx
+if [ -z "$(swapon --noheadings --show=NAME 2>/dev/null)" ]; then
+    if [ ! -f "$SWAP" ] && [ "$(df --output=avail -m / | tail -1)" -lt 20480 ]; then
+        warn "moins de 20 Go libres : pas de réserve de mémoire sur le disque"
+    else
+        if [ ! -f "$SWAP" ]; then
+            ( umask 077; dd if=/dev/zero of="$SWAP" bs=1M count=4096 status=none ) || true
+            chmod 600 "$SWAP" 2>/dev/null || true
+            mkswap "$SWAP" >/dev/null 2>&1 || true
+        fi
+        if swapon "$SWAP" 2>/dev/null; then
+            grep -q "^$SWAP " /etc/fstab || echo "$SWAP none swap sw,nofail 0 0" >> /etc/fstab
+            echo 'vm.swappiness = 10' > /etc/sysctl.d/60-scalpx.conf
+            sysctl -q -p /etc/sysctl.d/60-scalpx.conf 2>/dev/null || true
+            ok "réserve de mémoire de 4 Go sur le disque"
+        else
+            rm -f "$SWAP"; echo "  réserve de mémoire sur le disque refusée par ce serveur : on continue sans"
+        fi
+    fi
+fi
+
 # ---------------------------------------------------------------- 3. préfixe Wine
 step "3/7  Préfixe Wine ($PFX)"
 # Préfixe en état de marche ? (« could not load kernel32.dll » = préfixe à moitié créé, ex. installation interrompue)

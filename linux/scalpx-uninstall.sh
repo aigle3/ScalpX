@@ -110,6 +110,14 @@ PKGDIR=$(cat /etc/scalpx/paquet 2>/dev/null)
 if [ -n "$PKGDIR" ] && [ -f "$PKGDIR/linux/install.sh" ] && [ -f "$PKGDIR/bot/main.py" ]; then
     efface "$PKGDIR"                                      # ex. ~/scalpx-paquet (jamais un autre dossier)
 fi
+# réserve de mémoire (swap) ajoutée par ScalpX ; jamais celle du serveur
+if [ -f /swapfile-scalpx ]; then
+    swapoff /swapfile-scalpx 2>/dev/null
+    if grep -q '^/swapfile-scalpx ' /proc/swaps; then garde "/swapfile-scalpx (encore utilisé, à supprimer après un redémarrage)"
+    else efface /swapfile-scalpx; fi
+    sed -i '\#^/swapfile-scalpx #d' /etc/fstab
+fi
+efface /etc/sysctl.d/60-scalpx.conf
 efface /etc/sudoers.d/scalpx /etc/needrestart/conf.d/scalpx.conf /etc/modules-load.d/scalpx-ntsync.conf /etc/udev/rules.d/60-scalpx-ntsync.rules \
        /usr/local/sbin/scalpx-root-update /etc/scalpx
 udevadm control --reload 2>/dev/null

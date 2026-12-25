@@ -269,3 +269,41 @@ def test_vieux_script_root_refuse(tmp_path):
     assert not sv.uninstall_safe(old) and sv.uninstall_safe(LINUX / "scalpx-uninstall.sh")
     inst = (LINUX / "install.sh").read_text(encoding="utf-8")
     assert "/usr/local/sbin/scalpx-uninstall --supprimer-wine" in inst                         # autorisé par sudo
+
+
+# ---------------------------------------------------------------- Bot 4.37.0 : réserve de mémoire sur le disque
+def _swap_env(s: Serveur, present: str = "", refuse: bool = False, libre: int = 90000) -> str:
+    s.f("etc/fstab", "UUID=1 / ext4 defaults 0 1\n")
+    (s.r / "etc/sysctl.d").mkdir(exist_ok=True)
+    s.cmd("swapon", f'case "$1" in --noheadings) echo "{present}" ;; *) echo "swapon $1" >> "$R/appels"; exit {int(refuse)} ;; esac')
+    s.cmd("dd", 'for a in "$@"; do case "$a" in of=*) echo > "${a#of=}" ;; esac; done')
+    s.cmd("mkswap", ":")
+    s.cmd("sysctl", ":")
+    s.cmd("df", f"echo Avail; echo {libre}")
+    txt = s.script("install.sh")
+    bloc = txt[txt.index("SWAP=/swapfile-scalpx"):txt.index("# ------", txt.index("SWAP=/swapfile-scalpx"))]
+    return ('set -euo pipefail; ok() { echo "$*"; }; warn() { echo "$*"; }\n' + bloc).replace("/swapfile-scalpx", f"{s.r}/swapfile-scalpx")
+
+
+def test_swap_ajoute_une_seule_fois_puis_retire(tmp_path):
+    s = Serveur(tmp_path)
+    s.f("appels", "")
+    code = _swap_env(s)
+    s.lance(code)
+    s.lance(code)                                                      # 🔧 relancée : pas de deuxième ligne
+    fstab = (s.r / "etc/fstab").read_text()
+    assert fstab.count("swapfile-scalpx none swap") == 1 and (s.r / "swapfile-scalpx").is_file()
+    assert "swappiness = 10" in (s.r / "etc/sysctl.d/60-scalpx.conf").read_text()
+    s.cmd("swapoff", ":")
+    s.f("proc/swaps", "Filename Type\n")
+    s.lance(s.script("scalpx-uninstall.sh").replace("/swapfile-scalpx", f"{s.r}/swapfile-scalpx"))
+    assert (s.r / "etc/fstab").read_text() == "UUID=1 / ext4 defaults 0 1\n"
+    assert not (s.r / "swapfile-scalpx").exists() and not (s.r / "etc/sysctl.d/60-scalpx.conf").exists()
+
+
+@pytest.mark.parametrize("kw", [{"present": "/swap.img"}, {"refuse": True}, {"libre": 5000}])
+def test_swap_deja_la_refuse_ou_disque_plein(tmp_path, kw):
+    s = Serveur(tmp_path)
+    s.f("appels", "")
+    s.lance(_swap_env(s, **kw))
+    assert not (s.r / "swapfile-scalpx").exists() and "scalpx" not in (s.r / "etc/fstab").read_text()

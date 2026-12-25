@@ -1260,3 +1260,47 @@ async def test_compte_en_deplacement_pas_relance_par_la_surveillance(stack):
     mgr.moving.discard(inst.id)
     await wd.tick()
     assert len(procs.launches) == 1
+
+
+@pytest.mark.asyncio
+async def test_memoire_basse_un_terminal_ancien_a_la_fois(stack, monkeypatch):
+    """Bot 4.37.0 : sous le seuil, un seul terminal relancé par intervalle : ancien, connecté, le moins de positions d'abord."""
+    from types import SimpleNamespace as NS
+    cfg, db, procs, status, cmdq, mgr, ea = stack
+    cfg.timing.mem_free_pct = 20
+    insts = [seed(stack, i, "Demo-Server 1") for i in range(1, 5)]
+    pos = {insts[0].id: 9, insts[1].id: 1, insts[2].id: 1, insts[3].id: 0}
+    sts = {k: NS(connecte=True, age_s=lambda n=None: 1, phase_cloture500=False, positions=v) for k, v in pos.items()}
+    status.read = sts.get
+    now, done, ram = time.time(), [], [(5000.0, 41.0)]
+    mgr.launched_at.update({i.id: now - h * 3600 for i, h in zip(insts, (30, 20, 25, 1))})
+
+    async def restart(inst, force=False):
+        done.append(inst.id)
+        mgr.launched_at[inst.id] = now
+        return "relance"
+    monkeypatch.setattr(mgr, "restart", restart)
+    al = Alerts()
+    wd = Watchdog(cfg, db, mgr, status, al)
+    wd._ram = lambda: ram[0]
+    await wd._relieve(now)
+    assert done == [] and al.items == []                               # assez de mémoire
+    ram[0] = (2300.0, 19.0)
+    mgr.moving.add("x")
+    await wd._relieve(now)
+    assert done == []                                                  # comptes en cours de déplacement
+    mgr.moving.clear()
+    await wd._relieve(now)
+    await wd._relieve(now + 60)
+    assert done == [insts[2].id]                                       # même nombre de positions : le plus ancien ; le compte récent est évité
+    await wd._relieve(now + 601)
+    await wd._relieve(now + 1202)
+    assert done == [insts[2].id, insts[1].id, insts[0].id]
+    await wd._relieve(now + 1803)
+    assert len(done) == 3 and [k for _, k, _, _ in al.items] == ["MEMOIRE"]   # tous récents : rien ; un seul message
+    ram[0] = (900.0, 8.0)
+    await wd._relieve(now + 1900)
+    assert len(done) == 3 and [k for _, k, _, _ in al.items] == ["MEMOIRE", "MEMOIRE_BASSE"]
+    cfg.timing.mem_free_pct = 0
+    await wd._relieve(now + 9000)
+    assert len(done) == 3
