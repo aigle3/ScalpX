@@ -17,6 +17,7 @@ from telegram.error import BadRequest, Conflict, Forbidden, NetworkError, RetryA
 from telegram.ext import (Application, ApplicationBuilder, ApplicationHandlerStop, CallbackQueryHandler,
                           ContextTypes, ConversationHandler, Defaults, MessageHandler, TypeHandler, filters)
 
+from core import weekend
 from core.config import Config
 from core.version import bot_version
 from core.events import EventReader
@@ -558,8 +559,11 @@ async def j_pin(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def j_report(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Rapport quotidien du lundi au vendredi. Bot 4.37.2 : rien le samedi ni le dimanche (fuseau du rapport)."""
     s = svc(context)
-    import time
+    if weekend.is_weekend_day(s.ctx.cfg, time.time()):
+        log.info("rapport quotidien non envoyé : week-end")
+        return
     await s.sender.send(s.chat_id, build_report(s.ctx, time.time() - 86400, title="📝 Rapport quotidien"), None, True)
 
 

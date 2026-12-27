@@ -48,7 +48,7 @@ repost_s = 300               # recouvert depuis 5 min : republié en bas (silenc
 page_size  = 8
 
 [reports]
-daily_hour   = 22
+daily_hour   = 22            # rapport quotidien, du lundi au vendredi
 timezone     = "Europe/Paris"
 history_days = 30
 withdraw_reminder_hour = 10   # rappel quotidien des comptes au seuil d'arrêt en attente de retrait (-1 = jamais)

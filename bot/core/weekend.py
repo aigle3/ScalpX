@@ -38,6 +38,11 @@ def in_window(cfg, now: float | None = None) -> bool:
     return a <= m < b if a <= b else (m >= a or m < b)
 
 
+def is_weekend_day(cfg, now: float | None = None) -> bool:
+    """Samedi ou dimanche (jour entier, heure locale), indépendamment des heures du mode week-end."""
+    return datetime.fromtimestamp(now if now is not None else time.time(), _tz(cfg.reports.timezone)).weekday() >= 5
+
+
 def end_ts(cfg, now: float | None = None) -> float:
     """Horodatage de la prochaine fin du week-end (dimanche 20:00)."""
     tz = _tz(cfg.reports.timezone)

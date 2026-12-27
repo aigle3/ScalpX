@@ -6,6 +6,7 @@ Les numéros de ligne sont ceux des fichiers v5.
 ## Versions
 | Version | Date | Changement |
 |---|---|---|
+| Bot 4.37.2 | 2026-12-27 | **📝 Plus de rapport quotidien le week-end.** Le rapport de 22 h n'est plus envoyé tout seul le samedi ni le dimanche (fuseau du rapport) ; il arrive toujours du lundi au vendredi. Le bouton 📝 Rapport des 24 h reste disponible à tout moment. EA inchangé. |
 | Bot 4.37.1 | 2026-12-25 | **🧠 Mémoire du serveur mieux remplie.** Un terminal ancien n'est relancé que sous 10 % de mémoire libre au lieu de 20 % : relances plus rares. Tant que la réserve de 4 Go sur le disque n'est pas posée (🔧 Installation système), le seuil reste à 20 %. EA inchangé. |
 | Bot 4.37.0 | 2026-12-25 | **🧠 Mémoire du serveur protégée.** Chaque terminal garde environ 9 Mo de plus par heure de cotation (mesuré) : sous 20 % de mémoire libre, le bot relance un terminal ancien à la fois (10 min d'écart, lancé depuis 6 h au moins, le moins de positions d'abord), sans bouton. Réglages : `[timing] mem_free_pct` (0 = jamais), `mem_every_s`, `mem_min_age_s`. 🔧 Installation système : réserve de 4 Go sur le disque si le serveur n'a aucun swap, retirée à la désinstallation. EA inchangé. |
 | Bot 4.36.5 | 2026-12-24 | Contrôle automatique du rapport PDF qui échouait le soir (rapports comparés de part et d'autre de minuit) et bloquait la publication de la 4.36.4. Test seulement : bot identique à la 4.36.4. EA inchangé. |

@@ -348,7 +348,7 @@ class Dashboard:
         return self._with_flash(text), kb
 
     def _render_reports(self) -> tuple[str, Keyboard]:
-        text = ("📈 <b>Rapports</b>\n\nLe rapport quotidien arrive aussi tout seul chaque soir.\n"
+        text = ("📈 <b>Rapports</b>\n\nLe rapport quotidien arrive aussi tout seul chaque soir, du lundi au vendredi.\n"
                 "📄 Rapport PDF : tous les comptes, de la date choisie jusqu'à maintenant.")
         kb: Keyboard = [
             [("📝 Rapport des 24 h", "d:rep"), ("📈 Courbe des soldes", "d:chart")],

@@ -99,5 +99,5 @@ Légende : ☐ à faire · OK / KO à noter à la main.
 | H3 | Tableau de bord 24 h | Laisser tourner 24 h avec plusieurs comptes | Toujours le **même** message édité ; aucune erreur de flood | `grep -iE "flood|retry" data/logs/bot.log` | ☐ |
 | H4 | Message du tableau de bord supprimé | Supprimer le message du tableau de bord | Recréé automatiquement (≤ 15 s, ou en touchant 📊) | Telegram | ☐ |
 | H5 | Notifications 🔒 🏁 ↩️ | Lors de B2 et B3 | Reçues correctement (regroupées, avec nom du compte) | Telegram | ☐ |
-| H6 | Rapport et ping | Attendre 22 h (ou bouton 📝 Rapport) ; bouton 🏓 Ping | Rapport complet (perf, cycles, clôtures, incidents, versions) ; Ping donne uptime et comptes 🟢 | Telegram | ☐ |
+| H6 | Rapport et ping | Attendre 22 h du lundi au vendredi (ou bouton 📝 Rapport) ; bouton 🏓 Ping | Rapport complet (perf, cycles, clôtures, incidents, versions) ; Ping donne uptime et comptes 🟢 | Telegram | ☐ |
 | H7 | Endurance 48 h | 48 h sur démo avec plusieurs instances ; relever à 0 h / 24 h / 48 h : `ps -o rss,pcpu -C python3` | Pas de plantage, RAM du bot stable (sans dérive continue), CPU faible | Console | ☐ |

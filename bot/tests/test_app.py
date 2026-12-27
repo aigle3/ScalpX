@@ -102,6 +102,26 @@ def test_assemblage_complet(stack):
             assert kw and kw["max_instances"] == 1 and kw["coalesce"] is True and kw["misfire_grace_time"] >= 5, j
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("utc, envoye", [
+    ("2026-12-25 21:00", True),       # vendredi 22:00 à Paris
+    ("2026-12-26 21:00", False),      # samedi
+    ("2026-12-27 21:00", False),      # dimanche (marché rouvert à 20:00 : pas de rapport quand même)
+    ("2026-12-28 21:00", True),       # lundi
+    ("2026-12-25 23:30", False),      # encore vendredi en UTC, déjà samedi à Paris
+    ("2026-12-27 23:30", True),       # encore dimanche en UTC, déjà lundi à Paris
+])
+async def test_rapport_quotidien_pas_le_week_end(monkeypatch, utc, envoye):
+    from datetime import datetime, timezone
+    ts = datetime.strptime(utc, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(botapp, "time", SimpleNamespace(time=lambda: ts))
+    monkeypatch.setattr(botapp, "build_report", lambda *a, **k: "rapport")
+    bot = FakeBot()
+    s = SimpleNamespace(ctx=SimpleNamespace(cfg=Config()), chat_id=42, sender=botapp.TelegramSender(bot))
+    await botapp.j_report(SimpleNamespace(application=SimpleNamespace(bot_data={"svc": s})))
+    assert len(bot.sent) == (1 if envoye else 0)
+
+
 def test_tous_les_prefixes_de_boutons_sont_captes():
     """Chaque préfixe traité par le routeur doit passer le filtre du CallbackQueryHandler (sinon le bouton ne fait rien)."""
     import inspect
