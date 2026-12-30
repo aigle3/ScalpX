@@ -221,7 +221,7 @@ class DeployManager:
         t_start = time.monotonic()
         out = await self._deploy_one(inst, version)
         dt = int(time.monotonic() - t_start)
-        if out.status == "ok":
+        if out.status == "ok" and not out.message:
             out.message = f"v{self.last_version or version} en ligne, connecté · terminé en {dt // 60} min {dt % 60:02d} s" + \
                           (f" (terminal revenu en {self._back_s} s)" if getattr(self, "_back_s", None) is not None else "")
             log.info("déploiement %s : ✅ %s", inst.label, out.message)
@@ -233,8 +233,22 @@ class DeployManager:
             log.exception("journal des actions")
         return out
 
+    def _update_stopped(self, inst: Instance, version: str) -> DeployOutcome:
+        """Bot 4.38.0 : compte arrêté par l'utilisateur (🛑) : nouvel EA copié, terminal laissé fermé."""
+        try:
+            self.backup_ex5(inst)
+            self.install_ex5(inst, self._base_ex5())
+        except OSError as exc:
+            return DeployOutcome(inst.id, "failed", f"erreur : {exc}")
+        self.sync_set(inst)
+        self.db.set_version(inst.id, version, "déploiement")
+        self.last_version = version
+        return DeployOutcome(inst.id, "ok", f"v{version} copié · compte arrêté, non relancé")
+
     async def _deploy_one(self, inst: Instance, version: str) -> DeployOutcome:
         self._back_s = None
+        if self.db.held(inst.id) and not self.mgr.is_running(inst):
+            return self._update_stopped(inst, version)
         self.current_iid, self.phase = inst.id, "préparation"
         pre = self.status.read(inst.id)
         pre_etat = pre.etat if pre else None            # None : état inconnu avant le déploiement → pas de comparaison
@@ -282,6 +296,8 @@ class DeployManager:
             await self.cmdq.send_and_wait(inst.id, "MAINTENANCE_OFF", timeout=self.cfg.timing.ack_timeout_s)
             self.db.set_desired(inst.id, DEMARRE)
             return DeployOutcome(inst.id, "waiting", "clôture au seuil d'arrêt en cours")
+        if self.db.held(inst.id):                                         # 🛑 touché pendant la mise à jour
+            return self._update_stopped(inst, version)
         try:
             self.install_ex5(inst, self._base_ex5())                      # 6) uniquement le .ex5
             await self._step(inst, f"📦 nouvel EA v{version} copié")
@@ -398,6 +414,13 @@ class DeployManager:
                 except Exception:
                     log.exception("affichage de la progression")
 
+        everyone = insts
+        for inst in everyone:                                              # Bot 4.38.0 : arrêtés par l'utilisateur
+            if self.db.held(inst.id) and not self.mgr.is_running(inst):
+                outcomes[inst.id] = o = self._update_stopped(inst, version)
+                await show(inst.id, OK if o.status == "ok" else FAILED, o.message)
+        insts = [i for i in everyone if i.id not in outcomes]
+        n = len(insts)
         for inst in insts:
             st = self.status.read(inst.id)
             pre[inst.id] = (st.etat if st else None, st.cycle if st else None)
@@ -453,6 +476,12 @@ class DeployManager:
             old = self.status.read(inst.id)
             old_ts = old.ts if old is not None else 0
             t0 = time.time()
+            if self.db.held(inst.id):                       # 🛑 touché pendant la mise à jour
+                self.sync_set(inst)
+                self.db.set_version(inst.id, version, "déploiement")
+                outcomes[inst.id] = DeployOutcome(inst.id, "ok", f"v{version} copié · compte arrêté, non relancé")
+                await show(inst.id, OK, outcomes[inst.id].message)
+                return
             try:
                 self.mgr.launch(inst)
             except Exception as exc:
@@ -501,9 +530,9 @@ class DeployManager:
             outcomes[inst.id].message += " — nouvel EA laissé en place, redémarre ce compte si besoin"
             await show(inst.id, FAILED, outcomes[inst.id].message)
         dt = int(time.monotonic() - t_start)
-        res = [outcomes[i.id] for i in insts]
+        res = [outcomes[i.id] for i in everyone]
         for o in res:
-            inst = next(i for i in insts if i.id == o.iid)
+            inst = next(i for i in everyone if i.id == o.iid)
             if o.status == "ok":
                 o.message += f" · groupe terminé en {dt // 60} min {dt % 60:02d} s"
                 view[o.iid] = (OK, o.message)

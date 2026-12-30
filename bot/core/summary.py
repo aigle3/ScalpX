@@ -48,7 +48,7 @@ def snapshot(cfg: Config, db: Database, status: StatusReader, is_running, folder
         elif pk == "low":                                                    # Bot 4.17.0 : garé, capital insuffisant
             h = Health("🟧", "PARKLOW",
                        ["🟧 capital insuffisant : terminal arrêté (CPU libéré), vérifié toutes les 30 min, repart tout seul après un dépôt"])
-        elif wk_on and not running and inst.id in wk_ids and inst.desired_state != DEMARRE:   # Bot 4.21.0 : 🌙 week-end
+        elif wk_on and not running and inst.id in wk_ids and inst.desired_state != DEMARRE and not db.held(inst.id):   # Bot 4.21.0 : 🌙 week-end
             h = Health("🌙", "WEEKEND", [f"🌙 mode week-end : terminal fermé, relancé tout seul {wk_end} (dernier état affiché)"])
         ver = (st.version if st and st.version else inst.ea_version)
         outdated = bool(base_version and ver and ver != base_version)

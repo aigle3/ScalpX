@@ -325,7 +325,7 @@ class Watchdog:
     async def _park(self, inst, kind: str, now: float) -> bool:
         """Arrêt propre du terminal et marquage « garé ». False si l'arrêt attend une clôture."""
         r = await self.mgr.stop(inst, force=False)
-        if r == "attente_cloture":
+        if r == "attente_cloture" or self.db.held(inst.id):   # Bot 4.38.0 : 🛑 touché pendant la fermeture : arrêté, pas garé
             return False
         self.db.meta_set("park:" + inst.id, kind)
         self.db.meta_set("parkchk:" + inst.id, str(int(now)))
@@ -423,9 +423,24 @@ class Watchdog:
                        f"▶️ {inst.label} : retrait constaté (solde {st.solde:.2f} {st.devise}) → terminal relancé, le trading reprend.")
                 await self.alert(inst.id, "UNPARK", msg, 1)
 
+    async def _finish_stops(self, now: float) -> None:
+        """Bot 4.38.0 : arrêt demandé (🛑) reporté par une clôture au seuil d'arrêt, ou terminal resté ouvert : fermé dès que
+        possible."""
+        for inst in self.db.list(states=(ARRETE,)):
+            if not self.db.held(inst.id) or not self.mgr.is_running(inst):
+                continue
+            st = self.status.read(inst.id)
+            if (st is not None and st.phase_cloture500) or now - float(self.db.meta_get(f"closing_{inst.id}") or 0) < 60:
+                continue                                 # clôture en cours, ou fermeture déjà lancée
+            await self.mgr.stop(inst, force=False)
+
     async def tick(self) -> None:
         """Un passage : processus disparus, dossiers manquants, terminaux muets, anomalies."""
         now = time.time()
+        try:
+            await self._finish_stops(now)
+        except Exception:
+            log.exception("arrêts demandés")
         if self.db.meta_get("weekend") == "1":           # Bot 4.21.0 : 🌙 week-end : rien n'est relancé ni surveillé
             return
         await self._renew_wine()
@@ -455,6 +470,8 @@ class Watchdog:
                 continue
             running = self.mgr.is_running(inst)
             if not running:
+                if self.db.held(inst.id):                # Bot 4.38.0 : arrêté par l'utilisateur pendant ce passage
+                    continue
                 if inst.id in self.mgr.moving or inst.id in self._queue or not self._room(time.time()):
                     continue                             # Bot 4.34.0 : son tour viendra (pas compté comme une relance)
                 if self.can_restart(inst.id, now):

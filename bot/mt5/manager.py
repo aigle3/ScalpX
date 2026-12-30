@@ -55,7 +55,11 @@ class InstanceManager:
     def launch(self, inst: Instance, ini: Path | None = None, by_bot: bool = True) -> int:
         """Lance le terminal. Création : .ini avec mot de passe ; sinon .ini de relance SANS secret (rouvre le graphique de l'EA).
         Efface l'ancien statut pour ne pas lire un vieux heartbeat. by_bot : lancement voulu (démarrage, redémarrage,
-        déploiement, création) → « EA démarré / reprise » non notifiés (Bot 4.8.5) ; False : relance par le watchdog."""
+        déploiement, création) → « EA démarré / reprise » non notifiés (Bot 4.8.5) ; False : relance par le watchdog.
+        Bot 4.38.0 : compte arrêté par l'utilisateur : rien n'est lancé (renvoie 0)."""
+        if self.db.held(inst.id):
+            log.info("terminal %s : arrêt demandé par l'utilisateur, pas de relance", inst.id)
+            return 0
         if by_bot:
             self.db.meta_set(f"bot_start_{inst.id}", str(int(time.time())))
         self.status.remove(inst.id)
@@ -87,7 +91,7 @@ class InstanceManager:
 
     def start(self, inst: Instance, set_desired: bool = True) -> bool:
         """Lance une instance ; état souhaité → DEMARRE."""
-        if not self.folder_ok(inst):
+        if not self.folder_ok(inst) or self.db.held(inst.id):
             return False
         if set_desired:
             self.db.set_desired(inst.id, DEMARRE)
@@ -149,6 +153,8 @@ class InstanceManager:
         r = await self.stop(inst, force=force, set_desired=DEMARRE)
         if r == "attente_cloture":
             return r
+        if self.db.held(inst.id):                             # Bot 4.38.0 : 🛑 touché pendant la fermeture
+            return "arret_demande"
         self.launch(inst)
         return "relance"
 

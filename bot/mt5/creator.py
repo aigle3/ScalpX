@@ -376,16 +376,21 @@ class InstanceCreator:
             inst = self.db.get(iid)
             if inst is None:
                 return CreateResult(False, "Compte inconnu.")
-            prev = inst.desired_state
+            prev, held = inst.desired_state, self.db.held(iid)
+            self.db.release(iid)                          # Bot 4.38.0 : reconnexion demandée = lancement voulu
             self.db.set_desired(iid, EN_CREATION)         # le watchdog ignore pendant l'opération
+            res = None
             try:
-                return await self._reconnect(inst, prev, password, progress)
+                res = await self._reconnect(inst, prev, password, progress)
+                return res
             except Exception as exc:
                 log.error("reconnexion : erreur inattendue : %s", mask(repr(exc), password))
                 self.db.set_desired(iid, ARRETE)
                 return CreateResult(False, "Erreur inattendue : " + mask(str(exc), password), iid)
             finally:
                 remove_ini(Path(inst.folder))
+                if held and (res is None or not res.ok):  # échec : l'arrêt demandé avant tient toujours
+                    self.db.hold(iid)
 
     async def _reconnect(self, inst: Instance, prev: str, password: str, progress: Progress) -> CreateResult:
         r = await self.mgr.stop(inst, force=False, set_desired=None)

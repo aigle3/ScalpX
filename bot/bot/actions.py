@@ -15,7 +15,7 @@ from mt5.creator import InstanceCreator
 from mt5.deploy import DeployManager
 from mt5.manager import InstanceManager
 from mt5.watchdog import Watchdog
-from storage.db import ARRETE, DEMARRE, EN_CREATION, Database, Instance
+from storage.db import ARCHIVE, ARRETE, DEMARRE, EN_CREATION, Database, Instance
 
 # Menu « commandes EA » de la fiche compte
 CARD_CMDS = [("📌 Positions", "POSITIONS"), ("⚙️ Params", "PARAMS"), ("🧪 Filtres", "FILTRES"), ("🛡 Risque", "RISQUE"),
@@ -81,10 +81,47 @@ def journal(ctx: Ctx, inst: Instance, text: str, ok: bool, result: str = "") -> 
         pass
 
 
+def hold(ctx: Ctx, insts) -> list[Instance]:
+    """Bot 4.38.0 : 🛑 demandé par l'utilisateur : comptes passés « arrêté » TOUT DE SUITE, même terminal déjà fermé (🟧, 🅿️, 🌙,
+    déconnecté), et plus jamais relancés automatiquement. Création en cours, compte supprimé : ignorés. Renvoie les comptes arrêtés."""
+    out = []
+    for i in insts:
+        cur = ctx.db.get(i.id)
+        if cur is None or cur.desired_state in (EN_CREATION, ARCHIVE):
+            continue
+        ctx.db.meta_set("park:" + i.id, "")
+        ctx.db.hold(i.id)
+        out.append(cur)
+    return out
+
+
+def release(ctx: Ctx, insts) -> None:
+    """Lancement demandé par l'utilisateur : l'arrêt demandé avant ne tient plus."""
+    for i in insts:
+        ctx.db.release(i.id)
+
+
+async def user_start(ctx: Ctx, inst: Instance) -> str:
+    release(ctx, [inst])
+    return await action_start(ctx, inst)
+
+
+async def user_stop(ctx: Ctx, inst: Instance) -> str:
+    hold(ctx, [inst])
+    return await action_stop(ctx, inst)
+
+
+async def user_restart(ctx: Ctx, inst: Instance) -> str:
+    release(ctx, [inst])
+    return await action_restart(ctx, inst)
+
+
 async def action_start(ctx: Ctx, inst: Instance) -> str:
     cur = ctx.db.get(inst.id)
     if cur is not None and cur.desired_state == EN_CREATION:
         return "⏳ Création de ce compte en cours : il démarrera tout seul."
+    if ctx.db.held(inst.id):                                # Bot 4.38.0 : 🛑 touché pendant un lancement groupé
+        return "🛑 Arrêt demandé entre-temps : pas lancé."
     ctx.db.meta_set("park:" + inst.id, "")                  # Bot 4.15.0 : une décision manuelle remplace le garage (seuil ou capital)
     if not ctx.mgr.folder_ok(inst):
         journal(ctx, inst, "TERMINAL lancer", False, "dossier introuvable")
@@ -105,12 +142,15 @@ async def action_stop(ctx: Ctx, inst: Instance, force: bool = False) -> str:
     return {"propre": "🛑 Terminal fermé proprement (positions conservées chez le broker).",
             "kill": "🛑 Terminal arrêté (kill après délai).",
             "deja_arrete": "ℹ️ Déjà arrêté.",
-            "attente_cloture": "⏳ Clôture au seuil d'arrêt en cours : arrêt reporté (utilise « Forcer l'arrêt » si besoin)."}[r]
+            "attente_cloture": "⏳ Clôture au seuil d'arrêt en cours : " + ("fermeture automatique dès qu'elle est finie."
+                                if ctx.db.held(inst.id) else "arrêt reporté.")}[r]
 
 
 async def action_restart(ctx: Ctx, inst: Instance, force: bool = False) -> str:
     r = await ctx.mgr.restart(inst, force=force)
     journal(ctx, inst, "TERMINAL redémarrer" + (" (forcé)" if force else ""), r == "relance", r)
+    if r == "arret_demande":
+        return "🛑 Arrêt demandé entre-temps : pas relancé."
     return "🔄 Terminal relancé." if r == "relance" else "⏳ Clôture au seuil d'arrêt en cours : redémarrage reporté."
 
 

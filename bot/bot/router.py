@@ -13,7 +13,7 @@ from core.service import Notice
 from mt5 import base as basemod
 from core.summary import FILTERS, SORTS
 from mt5.deploy import plan_deploy
-from storage.db import DEMARRE
+from storage.db import ARRETE, DEMARRE, EN_CREATION
 from . import actions as act
 from . import render
 from .charts import PERIODS, balance_chart, total_chart
@@ -219,15 +219,24 @@ class Router:
             insts = self.ctx.db.list()
             on = [i for i in insts if self.ctx.mgr.is_running(i)]
             targets = [i for i in insts if i not in on] if verb == "start" else on
+            if verb == "stop":                              # Bot 4.38.0 : TOUS, même terminal déjà fermé (🟧, 🅿️, 🌙, 🔴)
+                targets = [i for i in insts if i.desired_state != EN_CREATION
+                           and (i in on or i.desired_state != ARRETE or not self.ctx.db.held(i.id))]
             if not targets:
-                self.dash.flash("Tous les terminaux sont déjà lancés." if verb == "start" else "Aucun terminal lancé.")
+                self.dash.flash({"start": "Tous les terminaux sont déjà lancés.", "stop": "Tous les comptes sont déjà arrêtés."}
+                                .get(verb, "Aucun terminal lancé."))
             else:
                 what = {"rst": "🔄 Redémarrer", "start": "🚀 Lancer", "stop": "🛑 Arrêter"}[verb]
                 extra = "\nFermeture propre ; les positions restent ouvertes chez le broker." if verb != "start" else ""
                 extra += "\nFermeture de tous en même temps, puis lancement 2 par 2 (le groupe suivant attend le vert)." if verb == "rst" else (
                          "\nLancement 2 par 2 : le groupe suivant attend le vert." if verb == "start" else "\nTous en même temps.")
+                if verb == "stop":
+                    shut = sum(1 for i in targets if i not in on)
+                    extra += (f"\nDont {shut} au terminal déjà fermé (capital insuffisant, seuil d'arrêt…) : passés en arrêté aussi."
+                              if shut else "")
+                    extra += "\n<b>Aucun n'est plus relancé tout seul</b>, même après un dépôt ou un retrait, jusqu'à ce que tu le lances."
                 return await self._ask(f"<b>{what} {len(targets)} terminal(aux) ?</b>\n{esc(', '.join(i.label for i in targets[:15]))}{extra}",
-                                       lambda: self._terminals(targets, verb), ("gterm",), what)
+                                       lambda: self._user_terminals(targets, verb), ("gterm",), what)
         elif sub == "flt":
             self.dash.goto("flt")
             self._bg(self._filters_fetch())
@@ -698,17 +707,17 @@ class Router:
         elif verb == "resume":
             self._bg(self._run_cmd_flash(inst, "REPRISE"))
         elif verb == "start":
-            dash.flash(await act.action_start(ctx, inst))
+            dash.flash(await act.user_start(ctx, inst))
         elif verb == "restart":
             dash.flash("⏳ Redémarrage…")
-            self._bg(self._long(inst, act.action_restart(ctx, inst)))
+            self._bg(self._long(inst, act.user_restart(ctx, inst)))
         elif verb == "chart":
             await self._chart_picker(inst)                      # Bot 4.20.0 : choix de la période
             return ""
         elif verb == "stop":
             return await self._ask(f"🛑 <b>Arrêter {esc(inst.label)} ?</b>\nFermeture propre du terminal ; les positions restent ouvertes chez le broker.\n"
                                    "Si une clôture au seuil d'arrêt est en cours, l'arrêt attend sa fin.",
-                                   lambda: self._long(inst, act.action_stop(ctx, inst)), ("acc", inst.id), "🛑 Arrêter")
+                                   lambda: self._long(inst, act.user_stop(ctx, inst)), ("acc", inst.id), "🛑 Arrêter")
         elif verb == "delete":
             return await self._ask(f"🗑 <b>Supprimer {esc(inst.label)} ?</b>\nArrêt du terminal puis archivage du dossier (pas de suppression brute).",
                                    lambda: self._long(inst, act.action_delete(ctx, inst), home=True), ("acc", inst.id), "🗑 Supprimer")
@@ -750,6 +759,7 @@ class Router:
 
     async def _maint_off(self, inst) -> None:
         """Hors déploiement (déploiement interrompu, maintenance restée active) : l'EA reprend, le watchdog le surveille."""
+        self.ctx.db.release(inst.id)
         self.ctx.db.set_desired(inst.id, DEMARRE)
         if self.ctx.mgr.is_running(inst):
             r = await act.send_cmd(self.ctx, inst, "MAINTENANCE_OFF")
@@ -1243,6 +1253,14 @@ class Router:
         res = await asyncio.gather(*[act.send_cmd(self.ctx, v.inst, "POSITIONS") for v in views])
         parts = [f"<b>{esc(v.inst.label)}</b>\n{esc((r.message or '—').strip())[:1500]}" for v, r in zip(views, res)]
         await self.sender.send(self.chat_id, "📋 <b>Positions</b>\n\n" + "\n\n".join(parts)[:3900], [[("✖ Fermer", "d:close")]], True)
+
+    async def _user_terminals(self, insts, verb: str) -> list[str]:
+        """Bot 4.38.0 : boutons « tous les comptes ». 🛑 tient jusqu'à un lancement demandé ; 🚀 / 🔄 le lèvent."""
+        if verb == "stop":
+            insts = act.hold(self.ctx, insts)
+        else:
+            act.release(self.ctx, insts)
+        return await self._terminals(insts, verb)
 
     async def _terminals(self, insts, verb: str, title: str = "") -> list[str]:
         """Plusieurs terminaux : 🛑 arrêter / 🚀 lancer / 🔄 redémarrer tous (aussi pour les mises à jour du bot).
@@ -2632,7 +2650,8 @@ class Router:
         if manual and wk.in_window(cfg):
             db.meta_set("weekend_skip", str(int(wk.end_ts(cfg))))
         # comptes arrêtés par le week-end et pas touchés depuis (un arrêt / lancement manuel est respecté)
-        targets = [i for i in db.list() if i.id in keep and i.desired_state == ARRETE and not self.ctx.mgr.is_running(i)]
+        targets = [i for i in db.list() if i.id in keep and i.desired_state == ARRETE and not db.held(i.id)
+                   and not self.ctx.mgr.is_running(i)]
         db.meta_set("weekend", "")
         wk.set_ids(db, [])
         await self.sender.send(self.chat_id, f"☀️ <b>Fin du mode week-end</b> : relance de {len(targets)} terminal(aux), 2 par 2.",

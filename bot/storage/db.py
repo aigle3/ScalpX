@@ -151,6 +151,7 @@ class Database:
     def add_instance(self, inst: Instance) -> None:
         """Nouvelle instance. Si le même compte avait été supprimé (ligne ARCHIVE conservée avec son historique), on le réactive.
         Bot 4.30.1 : sa date d'ajout d'origine est gardée (rapport PDF) ; la date du retour va dans la méta « recree »."""
+        self.release(inst.id)
         old = self.get(inst.id)
         if old is not None and old.desired_state == ARCHIVE:
             self.meta_set(f"avant_recreation:{inst.id}", json.dumps(asdict(old)))      # remise en place si la création échoue
@@ -197,8 +198,23 @@ class Database:
         sql += " ORDER BY created_at, id"
         return [_row_to_inst(r) for r in self._all(sql, args)]
 
+    # Bot 4.38.0 : arrêt voulu par l'utilisateur (🛑). Tient face à TOUTES les relances automatiques (garage, week-end, mise à
+    # jour de l'EA, surveillance, redémarrage du bot ou du VPS) jusqu'à un lancement demandé dans Telegram.
+    def held(self, iid: str) -> bool:
+        return self.meta_get("ustop:" + iid) == "1"
+
+    def hold(self, iid: str) -> None:
+        self.meta_set("ustop:" + iid, "1")
+        self.set_desired(iid, ARRETE)
+
+    def release(self, iid: str) -> None:
+        if self.held(iid):
+            self.meta_set("ustop:" + iid, "")
+
     def set_desired(self, iid: str, state: str) -> None:
         assert state in DESIRED_STATES, state
+        if state in (DEMARRE, MAINTENANCE) and self.held(iid):
+            return                                       # une tâche en cours ne défait pas l'arrêt demandé
         self._exec("UPDATE instances SET desired_state=? WHERE id=?", (state, iid))
 
     def set_version(self, iid: str, version: str, note: str = "") -> None:
